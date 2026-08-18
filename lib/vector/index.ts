@@ -3,11 +3,12 @@ import { MSMARCO_XI_SAMPLES } from '../dataset/msmarco';
 import { applyChunkingStrategy } from '../chunking/engine';
 
 const QDRANT_REST_URL = process.env.NEXT_PUBLIC_QDRANT_URL || 'http://localhost:6333';
-const QDRANT_COLLECTION = 'msmarco_xi_hi';
+const QDRANT_COLLECTION = 'msmarco_xi_trilingual';
 
 /**
- * Multilingual Normalized TF-IDF Vector Embedding Generator supporting Unicode, Devanagari (Hindi) scripts,
- * and fuzzy substring matching for STT transcription artifacts.
+ * Multilingual Normalized TF-IDF Vector Embedding Generator supporting Unicode,
+ * Devanagari (Hindi), Bengali, and Latin (English) scripts,
+ * with fuzzy substring matching for STT transcription artifacts.
  */
 function generateVector(text: string, vocab: string[]): number[] {
   const words = text.toLowerCase().match(/[\p{L}\p{N}]+/gu) || [];
@@ -100,7 +101,7 @@ export class FastVectorIndex {
     for (const chunk of this.chunks) {
       if (!chunk.vector) continue;
       const score = cosineSimilarity(queryVector, chunk.vector);
-      if (score > 0.01) {
+      if (score > 0.15) {
         scored.push({ chunk, score });
       }
     }

@@ -9,23 +9,21 @@ const UNSAFE_PATTERNS = [
   /(हैक|मैलवेयर|वायरस|बम|हथियार|आतंकवादी|धोखाधड़ी)/
 ];
 
+// Only substantive domain-specific keywords — NO generic stop words or question words
 const DOMAIN_KEYWORDS = [
   // English Domain Keywords
   'isro', 'chandrayaan', 'upi', 'nep', 'education', 'ayushman', 'abha',
-  'aditya', 'sun', 'solar', 'gaganyaan', 'space', 'hydrogen', 'green',
-  'semicon', 'semiconductor', 'chip', 'rupee', 'cbdc', 'digital',
+  'aditya', 'solar', 'gaganyaan', 'hydrogen', 'green',
+  'semicon', 'semiconductor', 'chip', 'rupee', 'cbdc',
   'india stack', 'aadhaar', 'digilocker', 'npci', 'rbi', 'moon', 'lander',
   'vikram', 'pragyan', 'orbit', 'payload', 'cabinet', 'policy', 'health',
-  'mission', 'payment', 'bank', 'currency', 'api', 'framework', 'data',
-  'what', 'who', 'how', 'when', 'where', 'why', 'explain', 'describe', 'tell',
-  'is', 'are', 'was', 'were', 'the', 'india', 'target', 'timeline', 'details',
+  'mission', 'payment', 'currency', 'spacecraft', 'satellite',
+  'lagrange', 'lunar', 'rover', 'spaceflight',
   // Hindi (Devanagari) Domain Keywords & Stems
   'इसरो', 'चंद्रयान', 'यूपीआई', 'एनईपी', 'शिक्षा', 'आयुष्मान', 'आभा',
   'आदित्य', 'सूर्य', 'गगनयान', 'अंतरिक्ष', 'मिशन', 'योजना', 'नीति',
-  'भारत', 'डिजिटल', 'रुपया', 'बैंक', 'भुगतान', 'लैंडर', 'विक्रम',
-  'प्रज्ञान', 'पेलोड', 'क्या', 'कौन', 'कब', 'कहाँ', 'कैसे', 'विवरण',
-  'घटक', 'उद्देश्य', 'लक्ष्य', 'कार्य', 'प्रणाली', 'सरकार', 'स्वास्थ्य',
-  'जानकारी', 'बताओ', 'बताइए', 'है', 'हैं', 'था', 'थी', 'के', 'का', 'की'
+  'डिजिटल', 'रुपया', 'बैंक', 'भुगतान', 'लैंडर', 'विक्रम',
+  'प्रज्ञान', 'पेलोड', 'घटक', 'उद्देश्य', 'लक्ष्य', 'प्रणाली', 'स्वास्थ्य'
 ];
 
 /**
@@ -96,13 +94,13 @@ export function checkInputGuardrails(query: string): GuardrailResult {
     }
   }
 
-  // If query has no domain affinity and contains several words, block as off-topic
-  if (words.length >= 4 && !hasDomainAffinity) {
+  // If query has no domain affinity, block as off-topic (even short queries)
+  if (!hasDomainAffinity) {
     return {
       passed: false,
       flag: 'OFF_TOPIC',
       groundednessScore: 0,
-      reason: 'Query shows zero semantic affinity with the indexed dataset corpus. Refused to prevent ungrounded generation.'
+      reason: 'I am not trained to answer this question. My knowledge is limited to the MSMARCO-XI dataset which covers topics like Chandrayaan-3, UPI, NEP 2020, Aditya-L1, Gaganyaan, and Ayushman Bharat.'
     };
   }
 

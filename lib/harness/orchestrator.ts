@@ -30,7 +30,7 @@ export const REGISTERED_TOOLS: ModelTool[] = [
   },
   {
     name: 'grounding_verifier',
-    description: 'Computes lexical and semantic overlap between candidate answer and retrieved context in Hindi and English',
+    description: 'Computes lexical and semantic overlap between candidate answer and retrieved context in Hindi, English, and Bengali',
     parameters: { candidate_text: 'string', context_chunks: 'array' }
   },
   {
@@ -75,6 +75,7 @@ export async function runModelHarness(
   const strategy = config.strategy || 'fixed';
   const topK = config.topK || 3;
   const isHindiQuery = /[\u0900-\u097F]/.test(query);
+  const isBengaliQuery = /[\u0980-\u09FF]/.test(query);
 
   // Step 1: Input Guardrail Check
   const guardrailStart = performance.now();
@@ -84,7 +85,9 @@ export async function runModelHarness(
   if (!inputGuardrail.passed) {
     toolsCalled.push('refusal_formatter');
     const totalMs = Math.round((performance.now() - startTime) * 100) / 100;
-    const refusalText = isHindiQuery
+    const refusalText = isBengaliQuery
+      ? `প্রত্যাখ্যান: ${inputGuardrail.reason}`
+      : isHindiQuery
       ? `अस्वीकृति: ${inputGuardrail.reason}`
       : `Refusal: ${inputGuardrail.reason}`;
 
@@ -133,11 +136,13 @@ export async function runModelHarness(
   let isRefusal = false;
   let confidenceScore = 0;
 
-  if (retrievedChunks.length === 0 || (searchRes.results[0] && searchRes.results[0].score < 0.05)) {
+  if (retrievedChunks.length === 0 || (searchRes.results[0] && searchRes.results[0].score < 0.20)) {
     toolsCalled.push('refusal_formatter');
-    answer = isHindiQuery
-      ? 'मैं प्राप्त एमएसमार्को-एक्सआई (MSMARCO-XI) संदर्भ अंशों के आधार पर इस प्रश्न का उत्तर नहीं दे सकता।'
-      : 'I cannot answer this query based on the retrieved MSMARCO-XI context passages.';
+    answer = isBengaliQuery
+      ? 'আমি এই প্রশ্নের উত্তর দেওয়ার জন্য প্রশিক্ষিত নই। আমার জ্ঞান শুধুমাত্র MSMARCO-XI ডেটাসেটে সীমাবদ্ধ যা চন্দ্রযান-৩, UPI, NEP 2020, আদিত্য-এল১, গগনযান এবং আয়ুষ্মান ভারতের মতো বিষয় কভার করে।'
+      : isHindiQuery
+      ? 'मैं इस प्रश्न का उत्तर देने के लिए प्रशिक्षित नहीं हूँ। मेरा ज्ञान केवल MSMARCO-XI डेटासेट तक सीमित है जो चंद्रयान-3, यूपीआई, एनईपी 2020, आदित्य-एल1, गगनयान और आयुष्मान भारत जैसे विषयों को कवर करता है।'
+      : 'I am not trained to answer this question. My knowledge is limited to the MSMARCO-XI dataset which covers topics like Chandrayaan-3, UPI, NEP 2020, Aditya-L1, Gaganyaan, and Ayushman Bharat.';
     isRefusal = true;
     confidenceScore = 0.1;
   } else {
@@ -145,7 +150,9 @@ export async function runModelHarness(
     confidenceScore = Math.min(0.99, Number(topScore.toFixed(2)));
 
     const primaryChunk = retrievedChunks[0];
-    if (isHindiQuery) {
+    if (isBengaliQuery) {
+      answer = `MSMARCO-XI প্রসঙ্গ "${primaryChunk.metadata.title}" এর ভিত্তিতে:\n${primaryChunk.text}`;
+    } else if (isHindiQuery) {
       answer = `MSMARCO-XI संदर्भ "${primaryChunk.metadata.title}" के आधार पर:\n${primaryChunk.text}`;
     } else {
       answer = `Based on MSMARCO-XI passage "${primaryChunk.metadata.title}":\n${primaryChunk.text}`;
@@ -163,7 +170,9 @@ export async function runModelHarness(
   let finalAnswer = answer;
   if (!outputGuardrail.passed) {
     toolsCalled.push('refusal_formatter');
-    finalAnswer = isHindiQuery
+    finalAnswer = isBengaliQuery
+      ? `প্রত্যাখ্যান: ${outputGuardrail.reason}`
+      : isHindiQuery
       ? `अस्वीकृति: ${outputGuardrail.reason}`
       : `Refusal: ${outputGuardrail.reason}`;
     isRefusal = true;

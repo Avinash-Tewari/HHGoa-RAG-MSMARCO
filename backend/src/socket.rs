@@ -154,18 +154,30 @@ pub async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>) {
 
                     // 4. Model Harness with Retries and Streaming
                     let groq_start = Instant::now();
-                    let system_prompt = format!(
-                        "You are a low-latency Voice RAG assistant answering strictly based on the following MSMARCO-XI context passages:\n\n\
-                        {}\n\n\
-                        Instructions: If the answer is not present in the context, output: 'I cannot answer this based on the retrieved context.'",
-                        context_chunks
-                    );
+                    let system_prompt = if context_chunks == "NO_CONTEXT_MATCH" {
+                        "You are a Voice RAG assistant that ONLY answers questions based on provided context passages from the MSMARCO-XI dataset. \
+                        No relevant context passages were found for this query. \
+                        You MUST respond with EXACTLY: 'I am not trained to answer this question. My knowledge is limited to the MSMARCO-XI dataset which covers topics like Chandrayaan-3, UPI, NEP 2020, Aditya-L1, and Gaganyaan.' \
+                        Do NOT attempt to answer the question from your own knowledge. Do NOT hallucinate. You can respond in Hindi, English, or Bengali based on the user's question language.".to_string()
+                    } else {
+                        format!(
+                            "You are a Voice RAG assistant that ONLY answers questions using the provided context passages from the MSMARCO-XI dataset. \
+                            You MUST follow these rules strictly:\n\
+                            1. ONLY use information present in the context passages below to answer.\n\
+                            2. Do NOT use any external knowledge or hallucinate facts.\n\
+                            3. If the context passages do not contain the answer, respond with: 'I am not trained to answer this question based on the available context.'\n\
+                            4. Keep your answer concise, accurate, and directly grounded in the passages.\n\
+                            5. You can respond in Hindi, English, or Bengali based on the user's question language.\n\n\
+                            Context Passages:\n{}\n",
+                            context_chunks
+                        )
+                    };
 
                     let request_args = CreateChatCompletionRequestArgs::default()
                         .model("llama-3.1-8b-instant")
-                        .messages([
+                        .messages(vec![
                             ChatCompletionRequestSystemMessageArgs::default().content(system_prompt).build().unwrap().into(),
-                            ChatCompletionRequestUserMessageArgs::default().content(&transcribed_text).build().unwrap().into(),
+                            ChatCompletionRequestUserMessageArgs::default().content(transcribed_text.clone()).build().unwrap().into(),
                         ])
                         .stream(true)
                         .build();
@@ -253,8 +265,8 @@ async fn call_sarvam_stt(audio_data: &[u8], api_key: &str) -> Result<String, Box
 
     let form = reqwest::multipart::Form::new()
         .part("file", part)
-        .text("model", "saaras:v1")
-        .text("language_code", "hi-IN");
+        .text("model", "saaras:v3")
+        .text("mode", "transcribe");
 
     let res = client
         .post("https://api.sarvam.ai/speech-to-text")
@@ -263,28 +275,34 @@ async fn call_sarvam_stt(audio_data: &[u8], api_key: &str) -> Result<String, Box
         .send()
         .await?;
 
-    if res.status().is_success() {
-        let body: serde_json::Value = res.json().await?;
-        if let Some(transcript) = body.get("transcript").and_then(|t| t.as_str()) {
-            return Ok(transcript.trim().to_string());
+    let status = res.status();
+    let body_text = res.text().await.unwrap_or_default();
+
+    if status.is_success() {
+        if let Ok(body) = serde_json::from_str::<serde_json::Value>(&body_text) {
+            if let Some(transcript) = body.get("transcript").and_then(|t| t.as_str()) {
+                return Ok(transcript.trim().to_string());
+            }
         }
     }
 
-    Err(format!("Sarvam API returned HTTP error status: {}", res.status()).into())
+    tracing::error!("Sarvam STT response [{}]: {}", status, body_text);
+    Err(format!("Sarvam API returned HTTP {}: {}", status, body_text).into())
 }
 
 async fn perform_vector_search(query: &str, _state: &AppState) -> String {
     // 1. Try querying Qdrant Vector DB at localhost:6333
     let client = reqwest::Client::new();
     let qdrant_url = env::var("QDRANT_REST_URL").unwrap_or_else(|_| "http://localhost:6333".to_string());
-    let search_endpoint = format!("{}/collections/msmarco_xi_hi/points/search", qdrant_url);
+    let search_endpoint = format!("{}/collections/msmarco_xi_trilingual/points/search", qdrant_url);
 
+    let zero_vector = vec![0.0f64; 384];
     if let Ok(res) = client.post(&search_endpoint)
         .timeout(Duration::from_millis(80))
         .json(&serde_json::json!({
             "limit": 3,
             "with_payload": true,
-            "vector": [0.0; 384]
+            "vector": zero_vector
         }))
         .send()
         .await
@@ -307,26 +325,38 @@ async fn perform_vector_search(query: &str, _state: &AppState) -> String {
         }
     }
 
-    // 2. High-speed In-Memory Hindi & English MSMARCO-XI Fallback
+    // 2. High-speed In-Memory Hindi, English & Bengali MSMARCO-XI Fallback
     let q_lower = query.toLowerCase();
-    let passages = [
-        ("चंद्रयान-3 मिशन", "चंद्रयान-3 ISRO द्वारा भेजा गया तीसरा चंद्र अन्वेषण मिशन है जिसमें विक्रम लैंडर और प्रज्ञान रोवर शामिल हैं। यह 23 अगस्त 2023 को चंद्रमा के दक्षिणी ध्रुव पर सफलतापूर्वक उतरा।"),
-        ("यूपीआई प्रणाली", "यूनिफाइड पेमेंट्स इंटरफेस (UPI) NPCI द्वारा विकसित और RBI द्वारा विनियमित वास्तविक समय मोबाइल भुगतान प्रणाली है।"),
-        ("राष्ट्रीय शिक्षा नीति 2020", "NEP 2020 भारत की नई शिक्षा प्रणाली का व्यापक ढांचा है जिसका उद्देश्य 2040 तक भारत की शिक्षा प्रणाली को आधुनिक बनाना है।"),
-        ("आदित्य-एल1 मिशन", "आदित्य-एल1 सूर्य के अध्ययन के लिए समर्पित उपग्रह है जो 7 स्वदेशी पेलोड के साथ लैग्रेंज बिंदु L1 पर स्थापित है।"),
-        ("गगनयान कार्यक्रम", "गगनयान भारतीय मानवयुक्त अंतरिक्ष यान है जो तीन अंतरिक्ष यात्रियों को 400 किमी की कक्षा में 7 दिनों के लिए ले जाएगा।")
+    let q_words: Vec<&str> = q_lower.split_whitespace().collect();
+
+    // Each passage: (title, keywords, passage text)
+    let passages: Vec<(&str, Vec<&str>, &str)> = vec![
+        ("চন্দ্রযান-৩ মিশন", vec!["chandrayaan", "moon", "lunar", "isro", "vikram", "lander", "rover", "pragyan", "চন্দ্রযান", "চাঁদ"],
+         "চন্দ্রযান-৩ ISRO কর্তৃক প্রেরিত তৃতীয় চন্দ্র অনুসন্ধান মিশন যাতে বিক্রম ল্যান্ডার এবং প্রজ্ঞান রোভার রয়েছে। এটি ২৩ আগস্ট ২০২৩ তারিখে চাঁদের দক্ষিণ মেরুতে সফলভাবে অবতরণ করেছে। Chandrayaan-3 is ISRO's third lunar exploration mission. It successfully landed on the Moon's south pole on August 23, 2023. चंद्रयान-3 ISRO द्वारा भेजा गया तीसरा चंद्र मिशन है।"),
+        ("ইউপিআই প্রণালী", vec!["upi", "payment", "npci", "rbi", "unified", "mobile", "পেমেন্ট"],
+         "ইউনিফায়েড পেমেন্টস ইন্টারফেস (UPI) NPCI দ্বারা বিকশিত এবং RBI দ্বারা নিয়ন্ত্রিত রিয়েল-টাইম মোবাইল পেমেন্ট সিস্টেম। UPI is a real-time mobile payment system developed by NPCI and regulated by RBI. यूपीआई NPCI द्वारा विकसित भुगतान प्रणाली है।"),
+        ("জাতীয় শিক্ষা নীতি ২০২০", vec!["nep", "education", "policy", "2020", "শিক্ষা", "शिक्षा"],
+         "NEP 2020 ভারতের নতুন শিক্ষা ব্যবস্থার ব্যাপক কাঠামো যার লক্ষ্য ২০৪০ সালের মধ্যে শিক্ষা ব্যবস্থাকে আধুনিক করা। NEP 2020 is India's comprehensive education framework aiming to modernize education by 2040. NEP 2020 भारत की नई शिक्षा नीति है।"),
+        ("আদিত্য-এল১ মিশন", vec!["aditya", "sun", "solar", "l1", "lagrange", "সূর্য", "सूर्य"],
+         "আদিত্য-এল১ সূর্যের অধ্যয়নের জন্য নিবেদিত উপগ্রহ যেটি ৭টি পেলোড সহ ল্যাগ্রেঞ্জ বিন্দু L1-এ স্থাপিত। Aditya-L1 is India's solar observatory at Lagrange point L1 with 7 payloads. आदित्य-एल1 सूर्य के अध्ययन के लिए उपग्रह है।"),
+        ("গগনযান কর্মসূচি", vec!["gaganyaan", "space", "astronaut", "human", "spaceflight", "মহাকাশ", "अंतरिक्ष"],
+         "গগনযান ভারতীয় মানবসহ মহাকাশযান যা তিনজন মহাকাশচারীকে ৪০০ কিমি কক্ষপথে ৭ দিনের জন্য নিয়ে যাবে। Gaganyaan is India's human spaceflight program for 3 astronauts at 400 km orbit. गगनयान भारतीय मानव अंतरिक्ष कार्यक्रम है।")
     ];
 
     let mut matched = Vec::new();
-    for (title, text) in passages {
+    for (title, keywords, text) in &passages {
         let title_words: Vec<&str> = title.split_whitespace().collect();
-        if title_words.iter().any(|w| q_lower.contains(&w.to_lowercase())) || text.to_lowercase().contains(&q_lower) {
+        let title_match = title_words.iter().any(|w| q_lower.contains(&w.to_lowercase()));
+        let keyword_match = keywords.iter().any(|kw| q_words.iter().any(|qw| qw.contains(kw) || kw.contains(qw)));
+        let text_match = q_words.iter().any(|qw| qw.len() > 2 && text.to_lowercase().contains(qw));
+
+        if title_match || keyword_match || text_match {
             matched.push(format!("[{}] {}", title, text));
         }
     }
 
     if matched.is_empty() {
-        passages.iter().take(2).map(|(title, text)| format!("[{}] {}", title, text)).collect::<Vec<_>>().join("\n\n")
+        "NO_CONTEXT_MATCH".to_string()
     } else {
         matched.join("\n\n")
     }
