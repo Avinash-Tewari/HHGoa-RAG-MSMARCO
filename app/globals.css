@@ -2,30 +2,544 @@
 @tailwind components;
 @tailwind utilities;
 
+/*
+ * Sundowner oceanographic telemetry buoy
+ * The dashboard sits on the brass-and-kapok console of an oceanographic buoy
+ * anchored off the Goan coast. Tropical binding: warm sunbleach ground, coral
+ * instrument bezel, kelp and tide-marks as the visual grammar. Technical
+ * binding: hydrophone waveform for the voice stream, tidal trace for latency
+ * percentiles, sensor-module tiles for chunking strategies, ship-to-shore
+ * radio log for guardrails, seabed survey grid for the MSMARCO corpus.
+ *
+ * This is a tropical/technical fusion pinned by the user (HH Goa 2026 task
+ * 2 brief, hhgoa.com reference). The fusion is honored as a single world, not
+ * a panel of mixed motifs.
+ */
+
 :root {
-  --background: #030712;
-  --foreground: #f9fafb;
+  /* Sunbleached paper ground — the console faceplate */
+  --paper-50:  #fbf6ec;
+  --paper-100: #f4ecd9;
+  --paper-200: #e8dcc0;
+  --paper-300: #d8c79e;
+  --paper-ink: #2a221a;
+
+  /* Coral instrument bezel — the primary instrument face */
+  --coral-50:  #fff1ea;
+  --coral-200: #f9c0a8;
+  --coral-400: #e87a4f;
+  --coral-500: #d65a2c;
+  --coral-600: #b13f17;
+  --coral-700: #82301a;
+
+  /* Brass — screws, knobs, ticker accents */
+  --brass-300: #d8a850;
+  --brass-500: #a47317;
+  --brass-700: #5e4008;
+
+  /* Kelp — secondary text on paper, instrument chrome */
+  --kelp-300:  #6a7551;
+  --kelp-500:  #3a4429;
+  --kelp-700:  #1f2614;
+
+  /* Tide — the latency trace / waveform */
+  --tide-300:  #6cb1c4;
+  --tide-500:  #1d6e8a;
+  --tide-700:  #0c3f53;
+
+  /* Reef — chart fill, status badges */
+  --reef-300:  #79a98a;
+  --reef-500:  #2f6b4a;
+  --reef-700:  #163a26;
+
+  /* Sun — alarm / refused / off-topic */
+  --sun-400:   #e2a23a;
+  --sun-500:   #b56a14;
+  --sun-700:   #6b3a08;
+
+  /* Indigo plankton — the <200ms verified badge, signal cyan */
+  --plankton-300: #66c5d2;
+  --plankton-500: #0d8aa0;
+  --plankton-700: #064752;
+
+  /* Sea — deep page ground when the paper lifts */
+  --sea-700:    #0f2030;
+  --sea-900:    #060f1a;
+
+  --paper:        var(--paper-100);
+  --paper-deep:   var(--paper-200);
+  --ink:          var(--paper-ink);
+  --ink-soft:     #5a4b38;
+  --ink-quiet:    #877355;
+  --accent:       var(--coral-500);
+  --accent-deep:  var(--coral-700);
+  --brass:        var(--brass-500);
+  --tide:         var(--tide-500);
+  --reef:         var(--reef-500);
+  --plankton:     var(--plankton-500);
+  --signal-sun:   var(--sun-500);
+
+  /* The buoy's engraved type */
+  --font-display: var(--font-display-loaded), 'Literata', 'EB Garamond', 'Noto Serif', serif;
+  --font-body:    var(--font-body-loaded), 'Public Sans', 'Be Vietnam Pro', 'Noto Sans', system-ui, sans-serif;
+  --font-mono:    var(--font-mono-loaded), 'JetBrains Mono', 'Roboto Mono', 'Noto Sans Mono', monospace;
+
+  --radius-card: 14px;
+  --radius-bezel: 22px;
+  --radius-pill: 999px;
+}
+
+html, body {
+  background: var(--paper);
+  color: var(--ink);
 }
 
 body {
-  color: var(--foreground);
-  background: var(--background);
-  font-family: 'Inter', system-ui, -apple-system, sans-serif;
+  font-family: var(--font-body);
+  font-feature-settings: 'ss01', 'ss02', 'cv11', 'tnum';
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
   overflow-x: hidden;
 }
 
-/* Custom Scrollbars */
-::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+/*
+ * Console surface — a faint horizontal tide-line grid printed on
+ * the paper faceplate. This is the only "background" the page has,
+ * and it carries meaning (it's the tide-line ruler the buoy
+ * instruments report against).
+ */
+.buoy-faceplate {
+  background-color: var(--paper);
+  background-image:
+    linear-gradient(180deg, rgba(43, 34, 26, 0.05) 1px, transparent 1px),
+    radial-gradient(ellipse at 12% 0%, rgba(232, 122, 79, 0.10), transparent 55%),
+    radial-gradient(ellipse at 88% 110%, rgba(29, 110, 138, 0.08), transparent 55%);
+  background-size: 100% 48px, 100% 100%, 100% 100%;
+  background-position: 0 0, 0 0, 0 0;
+  background-attachment: fixed, fixed, fixed;
 }
-::-webkit-scrollbar-track {
-  background: #090d16;
+
+.buoy-faceplate--night {
+  background-color: var(--sea-700);
+  background-image:
+    linear-gradient(180deg, rgba(102, 197, 210, 0.04) 1px, transparent 1px),
+    radial-gradient(ellipse at 15% 0%, rgba(102, 197, 210, 0.08), transparent 55%),
+    radial-gradient(ellipse at 85% 110%, rgba(232, 122, 79, 0.06), transparent 55%);
 }
+
+/*
+ * Instrument bezel — the coral-edged plate around a panel.
+ * No decorative gradient text; the bezel is a printed rule on the paper.
+ */
+.buoy-bezel {
+  border: 1px solid rgba(43, 34, 26, 0.18);
+  background: linear-gradient(180deg, #fffaf0 0%, var(--paper-100) 100%);
+  border-radius: var(--radius-bezel);
+  position: relative;
+}
+
+.buoy-bezel::before {
+  content: "";
+  position: absolute;
+  inset: 6px;
+  border: 1px solid rgba(214, 90, 44, 0.30);
+  border-radius: calc(var(--radius-bezel) - 6px);
+  pointer-events: none;
+}
+
+.buoy-bezel--sea {
+  background: linear-gradient(180deg, #14324a 0%, var(--sea-700) 100%);
+  border-color: rgba(102, 197, 210, 0.25);
+  color: var(--paper-100);
+}
+.buoy-bezel--sea::before { border-color: rgba(102, 197, 210, 0.32); }
+
+/* Hard, ruled engraved tick marks — used on instrument corners */
+.buoy-tick {
+  position: absolute;
+  background: var(--paper-ink);
+  opacity: 0.65;
+}
+
+/* Engraved brass screw at the four corners of an instrument */
+.buoy-screw {
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+  background:
+    radial-gradient(circle at 35% 35%, #f5d98c 0%, var(--brass-300) 40%, var(--brass-700) 100%);
+  box-shadow:
+    inset 0 0 0 1px rgba(0, 0, 0, 0.35),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.35);
+  position: relative;
+}
+.buoy-screw::after {
+  content: "";
+  position: absolute;
+  inset: 2px 1px;
+  background: linear-gradient(180deg, transparent 48%, rgba(0, 0, 0, 0.55) 48%, rgba(0, 0, 0, 0.55) 52%, transparent 52%);
+  border-radius: 999px;
+}
+
+/* Stamped serial label */
+.buoy-stamp {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--ink-soft);
+}
+
+/* The single hand-authored motion: a slow tide sweep across the
+ * running waveform panel. One orchestrated moment, no scattered hover. */
+@keyframes tide-sweep {
+  0%   { transform: translateX(-30%); }
+  100% { transform: translateX(30%); }
+}
+.buoy-tide-sweep {
+  animation: tide-sweep 7.5s ease-in-out infinite alternate;
+}
+
+@keyframes indicator-pulse {
+  0%, 100% { opacity: 1; }
+  50%      { opacity: 0.45; }
+}
+.buoy-indicator {
+  animation: indicator-pulse 1.6s ease-in-out infinite;
+}
+
+/* Selection carries the buoy's palette, not the platform default */
+::selection {
+  background: var(--coral-200);
+  color: var(--paper-ink);
+}
+
+/* Custom scrollbars themed to brass-on-paper */
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-track { background: transparent; }
 ::-webkit-scrollbar-thumb {
-  background: #1e293b;
-  border-radius: 3px;
+  background: rgba(164, 115, 23, 0.35);
+  border-radius: 4px;
 }
-::-webkit-scrollbar-thumb:hover {
-  background: #334155;
+::-webkit-scrollbar-thumb:hover { background: rgba(164, 115, 23, 0.55); }
+
+/* Focus ring — a single hairline brass underline, not a blue glow */
+:focus-visible {
+  outline: 2px solid var(--brass-500);
+  outline-offset: 3px;
+  border-radius: 4px;
 }
+
+/* Form controls themed to the buoy's instruments */
+input, textarea, select, button {
+  font-family: inherit;
+}
+input::placeholder, textarea::placeholder {
+  color: var(--ink-quiet);
+  font-style: italic;
+}
+
+/* Tabular numerals for telemetry */
+.buoy-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+}
+
+/* Display face — engraved serif */
+.buoy-display {
+  font-family: var(--font-display);
+  font-weight: 500;
+  letter-spacing: -0.02em;
+  line-height: 0.95;
+}
+.buoy-display--ink { color: var(--ink); }
+.buoy-display--paper { color: var(--paper-100); }
+.buoy-display--coral { color: var(--coral-600); }
+.buoy-display--tide { color: var(--tide-500); }
+
+/* Ruled divider engraved on the paper */
+.buoy-rule {
+  height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(43, 34, 26, 0.35), transparent);
+}
+.buoy-rule--solid {
+  background: rgba(43, 34, 26, 0.35);
+}
+
+/* KPI tile — large engraved number on a small instrument card */
+.buoy-kpi {
+  font-family: var(--font-display);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.03em;
+  line-height: 0.9;
+}
+
+/* Status pills — printed, not glowy */
+.buoy-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  border: 1px solid currentColor;
+  background: rgba(255, 255, 255, 0.35);
+}
+.buoy-pill--tide    { color: var(--tide-700); }
+.buoy-pill--reef    { color: var(--reef-700); }
+.buoy-pill--coral   { color: var(--coral-700); }
+.buoy-pill--brass   { color: var(--brass-700); }
+.buoy-pill--paper   { color: var(--paper-100); background: rgba(255,255,255,0.08); }
+.buoy-pill--plankton{ color: var(--plankton-700); }
+
+/* Station log — a working ledger for the guardrail panel */
+.buoy-log {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--ink-soft);
+}
+.buoy-log time { color: var(--brass-700); }
+.buoy-log--sea { color: rgba(244, 236, 217, 0.75); }
+.buoy-log--sea time { color: var(--brass-300); }
+
+/* A pressable tab — engraved on the paper, brass top rule when active */
+.buoy-tab {
+  position: relative;
+  padding: 14px 18px 14px 18px;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-family: var(--font-body);
+  font-size: 13px;
+  letter-spacing: 0.01em;
+  color: var(--ink-soft);
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 160ms ease;
+}
+.buoy-tab[data-active="true"] {
+  color: var(--ink);
+}
+.buoy-tab[data-active="true"]::after {
+  content: "";
+  position: absolute;
+  left: 8px; right: 8px;
+  bottom: -1px;
+  height: 2px;
+  background: var(--coral-500);
+}
+.buoy-tab__index {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.14em;
+  color: var(--ink-quiet);
+}
+.buoy-tab[data-active="true"] .buoy-tab__index {
+  color: var(--coral-600);
+}
+
+/* The primary pressable button — a brass-cast control */
+.buoy-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 16px;
+  border-radius: 10px;
+  border: 1px solid var(--paper-ink);
+  background: var(--paper-ink);
+  color: var(--paper-50);
+  font-family: var(--font-body);
+  font-size: 13px;
+  letter-spacing: 0.02em;
+  font-weight: 600;
+  cursor: pointer;
+  transition: transform 120ms ease, background 160ms ease;
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.18) inset,
+    0 -1px 0 rgba(0, 0, 0, 0.30) inset;
+}
+.buoy-button:hover { transform: translateY(-1px); }
+.buoy-button:active { transform: translateY(0); }
+.buoy-button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+  transform: none;
+}
+
+.buoy-button--coral {
+  background: var(--coral-500);
+  border-color: var(--coral-700);
+  color: #fff8f0;
+}
+.buoy-button--tide {
+  background: var(--tide-500);
+  border-color: var(--tide-700);
+  color: #f0f8fb;
+}
+.buoy-button--ghost {
+  background: transparent;
+  color: var(--ink);
+  border-color: rgba(43, 34, 26, 0.30);
+  box-shadow: none;
+}
+.buoy-button--ghost:hover { background: rgba(43, 34, 26, 0.06); }
+
+/* Mic-press — the coral-cast press-to-talk */
+.buoy-mic {
+  width: 76px;
+  height: 76px;
+  border-radius: 999px;
+  background:
+    radial-gradient(circle at 35% 30%, #ffd1b6 0%, var(--coral-400) 35%, var(--coral-600) 80%);
+  color: #fff8f0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  border: 1px solid var(--coral-700);
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.30) inset,
+    0 6px 0 var(--coral-700),
+    0 12px 24px -8px rgba(130, 48, 26, 0.35);
+  transition: transform 120ms ease, box-shadow 120ms ease;
+}
+.buoy-mic:active {
+  transform: translateY(3px);
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.30) inset,
+    0 3px 0 var(--coral-700),
+    0 6px 16px -6px rgba(130, 48, 26, 0.40);
+}
+.buoy-mic[data-active="true"] {
+  background:
+    radial-gradient(circle at 35% 30%, #f7e8c5 0%, var(--sun-400) 35%, var(--sun-500) 80%);
+  border-color: var(--sun-700);
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.30) inset,
+    0 6px 0 var(--sun-700),
+    0 12px 24px -8px rgba(107, 58, 8, 0.35);
+}
+.buoy-mic[data-active="true"] .buoy-mic__core {
+  animation: indicator-pulse 1.4s ease-in-out infinite;
+}
+
+/* The single tab nav, ruled on the paper */
+.buoy-tabnav {
+  border-top: 1px solid rgba(43, 34, 26, 0.18);
+  background:
+    repeating-linear-gradient(90deg, rgba(43, 34, 26, 0.06) 0 1px, transparent 1px 36px);
+}
+
+/* Tidal trace — the percentile chart gets a sea ink that reads as a wave,
+ * not a flat bar chart. Set up by Recharts through SVG strokes. */
+.buoy-trace path,
+.buoy-trace line {
+  stroke-linecap: round;
+}
+
+/* The "verified <200ms" plaque — printed, not glowing */
+.buoy-plaque {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 14px;
+  border: 1px solid var(--reef-700);
+  background:
+    repeating-linear-gradient(135deg, rgba(47, 107, 74, 0.08) 0 6px, transparent 6px 14px),
+    var(--paper-50);
+  color: var(--reef-700);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  font-weight: 600;
+  border-radius: 8px;
+  box-shadow:
+    inset 0 0 0 2px var(--paper-50),
+    0 0 0 1px var(--reef-700);
+}
+
+/* Sun-refusal tile — for off-topic and unsafe */
+.buoy-sun {
+  background:
+    repeating-linear-gradient(45deg, rgba(181, 106, 20, 0.10) 0 6px, transparent 6px 14px),
+    var(--paper-50);
+  border: 1px solid var(--sun-700);
+  color: var(--sun-700);
+}
+
+/* Sea panel — when the tide goes deeper than the paper, the panel goes dark */
+.buoy-sea {
+  background: linear-gradient(180deg, #14324a 0%, var(--sea-700) 100%);
+  color: var(--paper-100);
+  border: 1px solid rgba(102, 197, 210, 0.20);
+}
+.buoy-sea .buoy-stamp { color: rgba(244, 236, 217, 0.55); }
+.buoy-sea .buoy-rule { background: linear-gradient(90deg, transparent, rgba(244, 236, 217, 0.25), transparent); }
+
+/* Reef panel — for the dataset explorer */
+.buoy-reef {
+  background: linear-gradient(180deg, #1c3a26 0%, #102818 100%);
+  color: var(--paper-100);
+  border: 1px solid rgba(121, 169, 138, 0.30);
+}
+.buoy-reef .buoy-rule { background: linear-gradient(90deg, transparent, rgba(244, 236, 217, 0.25), transparent); }
+
+/* Sensor module tile — for chunking strategies */
+.buoy-sensor {
+  background:
+    repeating-linear-gradient(0deg, rgba(43, 34, 26, 0.05) 0 1px, transparent 1px 24px),
+    var(--paper-50);
+  border: 1px solid rgba(43, 34, 26, 0.18);
+  border-radius: 14px;
+  position: relative;
+  transition: transform 200ms ease, box-shadow 200ms ease;
+}
+.buoy-sensor[data-active="true"] {
+  border-color: var(--coral-500);
+  box-shadow:
+    inset 0 0 0 1px var(--coral-500),
+    0 8px 20px -10px rgba(214, 90, 44, 0.40);
+  transform: translateY(-1px);
+}
+.buoy-sensor[data-active="false"]:hover {
+  border-color: var(--brass-500);
+  transform: translateY(-1px);
+}
+
+/* The voice waveform — a real polyline drawn by SVG, not a CSS gradient */
+.buoy-waveform polyline {
+  fill: none;
+  stroke: var(--tide-500);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.buoy-waveform polyline.tide {
+  stroke: var(--coral-500);
+  stroke-dasharray: 4 4;
+  opacity: 0.6;
+}
+
+/* Reef tile is read on dark — invert the tick / screw to brass */
+.buoy-reef .buoy-screw {
+  box-shadow:
+    inset 0 0 0 1px rgba(0, 0, 0, 0.45),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.35);
+}
+.buoy-sea .buoy-screw {
+  box-shadow:
+    inset 0 0 0 1px rgba(0, 0, 0, 0.45),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.35);
+}
+
+/* The persisted hand-authored SVG illustrations: don't animate on hover */
+.buoy-illust { pointer-events: none; }

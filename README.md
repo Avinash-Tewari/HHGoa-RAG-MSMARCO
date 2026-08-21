@@ -1,6 +1,15 @@
-# Voice RAG - MSMARCO-XI Bilingual Low-Latency Harness
+---
+title: Voice RAG MSMARCO-XI Low Latency
+emoji: "⚡"
+colorFrom: indigo
+colorTo: blue
+sdk: docker
+app_port: 7860
+---
 
-Low-latency bilingual (Hindi & English) Voice Retrieval-Augmented Generation (RAG) benchmarking suite and interactive dashboard built on the MSMARCO-XI dataset with sub-200ms target response times.
+# Voice RAG - MSMARCO-XI Multilingual Low-Latency Harness
+
+Low-latency multilingual (Hindi, English, Bengali) Voice Retrieval-Augmented Generation (RAG) benchmarking suite and interactive dashboard built on the MSMARCO-XI dataset with sub-200ms target response times.
 
 ---
 

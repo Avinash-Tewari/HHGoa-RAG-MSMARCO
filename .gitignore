@@ -65,6 +65,8 @@ target/
 # Local Storage, Data & Vector DB Cache
 qdrant_local_store.json
 qdrant_storage/
+qdrant_storage.zip
+qdrant_multilingual_db/
 latency_logs.csv
 *.sqlite3
 *.sqlite

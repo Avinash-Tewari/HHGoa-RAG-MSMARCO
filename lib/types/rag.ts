@@ -78,6 +78,13 @@ export interface HarnessResult {
   strategyUsed: ChunkingStrategy;
 }
 
+export interface HarnessConfig {
+  maxRetries?: number;
+  baseDelayMs?: number;
+  timeoutMs?: number;
+  modelName?: string;
+}
+
 export interface LatencyMetrics {
   p50: number;
   p70: number;

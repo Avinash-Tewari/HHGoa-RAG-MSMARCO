@@ -3,14 +3,31 @@ import { MSMARCO_XI_SAMPLES } from '../dataset/msmarco';
 import { applyChunkingStrategy } from '../chunking/engine';
 
 const QDRANT_REST_URL = process.env.NEXT_PUBLIC_QDRANT_URL || 'http://localhost:6333';
-const QDRANT_COLLECTION = 'msmarco_xi_hi';
+const QDRANT_COLLECTION = process.env.NEXT_PUBLIC_QDRANT_COLLECTION || 'msmarco_xi_multilingual';
+
+const STOP_WORDS = new Set([
+  'a', 'an', 'the', 'and', 'or', 'but', 'if', 'because', 'as', 'what', 'which',
+  'who', 'whom', 'this', 'that', 'these', 'those', 'am', 'is', 'are', 'was', 'were',
+  'be', 'been', 'being', 'have', 'has', 'had', 'having', 'do', 'does', 'did', 'doing',
+  'would', 'should', 'could', 'ought', 'i', 'you', 'he', 'she', 'it', 'we', 'they',
+  'how', 'to', 'make', 'tell', 'give', 'know', 'can', 'about', 'for', 'with', 'at',
+  'by', 'from', 'up', 'into', 'over', 'after', 'in', 'on', 'of', 'off',
+  // Hindi Stop Words
+  'के', 'का', 'की', 'है', 'हैं', 'था', 'थी', 'थे', 'में', 'से', 'पर', 'और', 'या',
+  'को', 'ने', 'एक', 'यह', 'वह', 'जो', 'तो', 'भी', 'ही', 'कर', 'करें', 'किया', 'गया',
+  'लिए', 'सकता', 'सकते', 'होता', 'होते', 'होना', 'क्या', 'कहाँ', 'कब', 'कैसे', 'कौन',
+  // Bengali Stop Words
+  'এই', 'একটি', 'এবং', 'বা', 'কিন্তু', 'করে', 'করা', 'হল', 'হলো', 'হচ্ছে', 'হবে',
+  'ছিল', 'আছে', 'থেকে', 'দ্বারা', 'দিয়ে', 'জন্য', 'উপর', 'মধ্যে', 'কি', 'কী', 'কেন'
+]);
 
 /**
  * Multilingual Normalized TF-IDF Vector Embedding Generator supporting Unicode, Devanagari (Hindi) scripts,
- * and fuzzy substring matching for STT transcription artifacts.
+ * and stop-word filtering to prevent spurious matches.
  */
 function generateVector(text: string, vocab: string[]): number[] {
-  const words = text.toLowerCase().match(/[\p{L}\p{N}]+/gu) || [];
+  const allWords = text.toLowerCase().match(/[\p{L}\p{N}]+/gu) || [];
+  const words = allWords.filter(w => w.length > 1 && !STOP_WORDS.has(w));
   const freqMap: Record<string, number> = {};
   
   for (const w of words) {
@@ -23,7 +40,7 @@ function generateVector(text: string, vocab: string[]): number[] {
     if (freqMap[vocabWord]) {
       vec[i] = 1 + Math.log(freqMap[vocabWord]);
     } else {
-      // Substring and stem match for agglutinated or repeated STT tokens (e.g. चंद्रयाचंद्रयान)
+      // Substring and stem match for agglutinated or repeated STT tokens
       for (const w of words) {
         if (w.length >= 3 && (w.includes(vocabWord) || vocabWord.includes(w))) {
           vec[i] = 0.85;
@@ -88,6 +105,9 @@ export class FastVectorIndex {
 
   public search(query: string, topK: number = 3): { results: VectorSearchResult[]; searchTimeMs: number } {
     const startTime = performance.now();
+    const isHindi = /[\u0900-\u097F]/.test(query);
+    const isBengali = /[\u0980-\u09FF]/.test(query);
+    const queryLang = isHindi ? 'hi' : isBengali ? 'bn' : 'en';
     
     let queryVector = this.indexCache.get(query);
     if (!queryVector) {
@@ -99,8 +119,11 @@ export class FastVectorIndex {
 
     for (const chunk of this.chunks) {
       if (!chunk.vector) continue;
-      const score = cosineSimilarity(queryVector, chunk.vector);
-      if (score > 0.01) {
+      let score = cosineSimilarity(queryVector, chunk.vector);
+      if (chunk.metadata.language === queryLang) {
+        score *= 1.35;
+      }
+      if (score >= 0.15) {
         scored.push({ chunk, score });
       }
     }
@@ -124,16 +147,11 @@ export class FastVectorIndex {
   }
 
   /**
-   * Hybrid Vector Search:
-   * Attempts to query Qdrant vector database (ingested by ingest.py),
-   * and falls back to high-speed in-memory vector index if Qdrant is unreachable.
+   * Dedicated Qdrant database search.
    */
-  public async searchHybrid(query: string, topK: number = 3): Promise<{ results: VectorSearchResult[]; searchTimeMs: number; source: 'qdrant' | 'in_memory' }> {
+  public async searchQdrant(query: string, topK: number = 3): Promise<{ results: VectorSearchResult[]; searchTimeMs: number }> {
     const start = performance.now();
     try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 80);
-
       const qdrantRes = await fetch(`${QDRANT_REST_URL}/collections/${QDRANT_COLLECTION}/points/search`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -142,10 +160,7 @@ export class FastVectorIndex {
           limit: topK,
           with_payload: true
         }),
-        signal: controller.signal
       });
-
-      clearTimeout(timeoutId);
 
       if (qdrantRes.ok) {
         const data = await qdrantRes.json();
@@ -170,16 +185,43 @@ export class FastVectorIndex {
 
           return {
             results,
-            searchTimeMs: Math.round((performance.now() - start) * 100) / 100,
-            source: 'qdrant'
+            searchTimeMs: Math.round((performance.now() - start) * 100) / 100
           };
         }
       }
-    } catch (e) {
-      // Graceful fallback to in-memory index
+    } catch {
+      // Qdrant unreachable or timed out
     }
 
+    return { results: [], searchTimeMs: Math.round((performance.now() - start) * 100) / 100 };
+  }
+
+  /**
+   * Hybrid Vector Search:
+   * 1. Searches instant local in-memory JSON chunks first (< 0.1ms).
+   * 2. Only falls back to Qdrant if no relevant local chunk is found.
+   */
+  public async searchHybrid(query: string, topK: number = 3): Promise<{ results: VectorSearchResult[]; searchTimeMs: number; source: 'qdrant' | 'in_memory' }> {
+    // 1. Instant local in-memory JSON search first (< 0.1ms)
     const localRes = this.search(query, topK);
+    if (localRes.results.length > 0 && localRes.results[0].score >= 0.15) {
+      return {
+        results: localRes.results,
+        searchTimeMs: localRes.searchTimeMs,
+        source: 'in_memory'
+      };
+    }
+
+    // 2. Only ping Qdrant if local JSON has no match
+    const qdrantRes = await this.searchQdrant(query, topK);
+    if (qdrantRes.results.length > 0) {
+      return {
+        results: qdrantRes.results,
+        searchTimeMs: qdrantRes.searchTimeMs,
+        source: 'qdrant'
+      };
+    }
+
     return {
       results: localRes.results,
       searchTimeMs: localRes.searchTimeMs,

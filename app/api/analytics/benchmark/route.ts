@@ -38,20 +38,17 @@ export async function POST(req: NextRequest) {
       
       const harnessResult = await runModelHarness(query, { strategy, topK: 3 });
       
-      // Simulate realistic voice STT overhead (30-45ms) if running end-to-end benchmark
-      const sttMs = Math.round(30 + (i % 5) * 3);
-      const measuredTotal = Math.round(performance.now() - start);
-      const totalMs = measuredTotal + sttMs;
+      const measuredTotal = Math.round((performance.now() - start) * 100) / 100;
 
       const breakdown: LatencyBreakdown = {
-        sttMs,
+        sttMs: 0,
         guardrailInputMs: harnessResult.latency.guardrailInputMs,
         chunkingMs: harnessResult.latency.chunkingMs,
-        retrievalMs: Math.max(1, harnessResult.latency.retrievalMs),
+        retrievalMs: Math.max(0.1, harnessResult.latency.retrievalMs),
         harnessMs: harnessResult.latency.harnessMs,
         generationMs: harnessResult.latency.generationMs,
         guardrailOutputMs: harnessResult.latency.guardrailOutputMs,
-        totalMs
+        totalMs: measuredTotal
       };
 
       runs.push(breakdown);

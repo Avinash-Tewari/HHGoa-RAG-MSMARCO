@@ -1,36 +1,57 @@
 'use client';
 
 import React, { useState, useRef, useEffect } from 'react';
-import { 
-  Mic, 
-  MicOff, 
-  Volume2, 
-  Sparkles, 
-  Zap, 
-  ShieldCheck, 
-  Database, 
-  Radio, 
-  Play, 
-  Send, 
+import {
+  Mic,
+  MicOff,
+  Volume2,
+  Sparkles,
+  Radio,
+  Send,
   AlertCircle,
-  Cpu,
   Layers,
-  Globe
+  Globe,
+  Activity,
+  Waves,
+  Shuffle,
 } from 'lucide-react';
 import { runModelHarness } from '@/lib/harness/orchestrator';
 import { ChunkingStrategy, DocumentChunk, HarnessResult } from '@/lib/types/rag';
 
-const SAMPLE_QUERIES = {
+const SAMPLE_QUERIES: Record<string, string[]> = {
   'en-US': [
     'What are the main components of Chandrayaan-3 and when did it land?',
     'Who developed UPI and how does Unified Payments Interface work?',
-    'What is the vision and target timeline for NEP 2020?'
+    'What is the vision and target timeline for NEP 2020?',
+    'What is ABHA ID and what is the purpose of Ayushman Bharat Digital Mission?',
+    'Where is Aditya-L1 placed and how many payloads does it carry?',
+    'How many crew members will Gaganyaan carry and at what altitude will it orbit?',
   ],
   'hi-IN': [
-    'चंद्रयान-3 के मुख्य घटक क्या हैं और यह चंद्रमा पर कब उतरा था?',
+    'चंद्रयान-3 के मुख्य घटक क्या हैं और यह चंद्र पर कब उतरा था?',
     'यूपीआई को किसने विकसित किया है और यह कैसे कार्य करता है?',
-    'एनईपी 2020 का मुख्य उद्देश्य और लक्ष्य वर्ष क्या है?'
-  ]
+    'एनईपी 2020 का मुख्य उद्देश्य और लक्ष्य वर्ष क्या है?',
+    'आभा आईडी क्या है और आयुष्मान भारत डिजिटल मिशन का उद्देश्य क्या है?',
+    'आदित्य-एल1 कहाँ स्थापित है और इसमें कितने पेलोड हैं?',
+    'गगनयान कितने अंतरिक्ष यात्रियों को किस ऊंचाई पर ले जाएगा?',
+  ],
+  'bn-IN': [
+    'চন্দ্রযান-৩ এর প্রধান উপাদানগুলি কী কী এবং এটি কবে চাঁদে অবতরণ করেছিল?',
+    'ইউপিআই (UPI) কে তৈরি করেছে এবং এটি কীভাবে কাজ করে?',
+    'জাতীয় শিক্ষানীতি ২০২০ (NEP 2020) এর প্রধান লক্ষ্য কী?',
+    'আভা (ABHA) আইডি কী এবং আয়ুষ্মান ভারত ডিজিটাল মিশনের উদ্দেশ্য কী?',
+    'আদিত্য-এল১ কোথায় স্থাপিত এবং এতে কয়টি পেলোড রয়েছে?',
+    'গগনযান কতজন নভোচারীকে কত উচ্চতায় নিয়ে যাবে?',
+  ],
+};
+
+const STAGE_LABEL: Record<string, string> = {
+  IDLE: 'Channel open · awaiting signal',
+  LISTENING: 'Hydrophone live · sampling 16 kHz',
+  SEARCHING: 'Pinging Qdrant · top-k=3',
+  THINKING: 'Harness reasoning · grounding check',
+  STREAMING: 'Returning answer to bridge',
+  COMPLETE: 'Cycle complete · log updated',
 };
 
 export const AudioStreamerComponent: React.FC = () => {
@@ -43,9 +64,8 @@ export const AudioStreamerComponent: React.FC = () => {
   const [metrics, setMetrics] = useState<{ t1?: number; t2?: number; t3?: number; total?: number }>({});
   const [harnessDetails, setHarnessDetails] = useState<HarnessResult | null>(null);
   const [wsConnected, setWsConnected] = useState(false);
-  const [sttLanguage, setSttLanguage] = useState<'en-US' | 'hi-IN'>('hi-IN');
-  
-  // Voice Verification & Telemetry States
+  const [sttLanguage, setSttLanguage] = useState<'en-US' | 'hi-IN' | 'bn-IN'>('hi-IN');
+
   const [micPermission, setMicPermission] = useState<'prompt' | 'granted' | 'denied'>('prompt');
   const [audioLevels, setAudioLevels] = useState<number[]>(new Array(16).fill(15));
   const [totalBytesSent, setTotalBytesSent] = useState(0);
@@ -65,17 +85,28 @@ export const AudioStreamerComponent: React.FC = () => {
 
   useEffect(() => {
     if (navigator.permissions && navigator.permissions.query) {
-      navigator.permissions.query({ name: 'microphone' as PermissionName }).then((result) => {
-        setMicPermission(result.state as any);
-        result.onchange = () => setMicPermission(result.state as any);
-      }).catch(() => {});
+      navigator.permissions
+        .query({ name: 'microphone' as PermissionName })
+        .then((result) => {
+          setMicPermission(result.state as any);
+          result.onchange = () => setMicPermission(result.state as any);
+        })
+        .catch(() => {});
     }
   }, []);
 
   const connectWebSocket = () => {
     try {
-      const ws = new WebSocket('ws://localhost:8080/api/v1/voice-rag');
-      
+      const defaultWsUrl =
+        typeof window !== 'undefined'
+          ? window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1'
+            ? 'ws://localhost:8080/api/v1/voice-rag'
+            : `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}/api/v1/voice-rag`
+          : 'ws://localhost:8080/api/v1/voice-rag';
+
+      const wsUrl = process.env.NEXT_PUBLIC_WS_URL || defaultWsUrl;
+      const ws = new WebSocket(wsUrl);
+
       ws.onopen = () => {
         setWsConnected(true);
         setStatusError(null);
@@ -84,21 +115,19 @@ export const AudioStreamerComponent: React.FC = () => {
       ws.onmessage = (event) => {
         try {
           const data = JSON.parse(event.data);
-          
-          if (data.event === 'STAGE_CHANGE') {
-            setStage(data.stage as any);
-          } else if (data.event === 'STT_RESULT') {
+          if (data.event === 'STAGE_CHANGE') setStage(data.stage as any);
+          else if (data.event === 'STT_RESULT') {
             setTranscribedText(data.text);
-            if (data.t1_stt_ms) setMetrics(prev => ({ ...prev, t1: data.t1_stt_ms }));
+            if (data.t1_stt_ms) setMetrics((prev) => ({ ...prev, t1: data.t1_stt_ms }));
           } else if (data.event === 'TOKEN') {
             setStage('STREAMING');
-            setStreamedResponse(prev => prev + data.text);
+            setStreamedResponse((prev) => prev + data.text);
             if (data.t1_stt_ms) {
               setMetrics({
                 t1: data.t1_stt_ms,
                 t2: data.t2_vector_ms,
                 t3: data.t3_ttft_ms,
-                total: data.total_ms
+                total: data.total_ms,
               });
             }
           } else if (data.event === 'FINAL_RESPONSE') {
@@ -106,7 +135,7 @@ export const AudioStreamerComponent: React.FC = () => {
             setStage('COMPLETE');
           }
         } catch (e) {
-          console.error("WS Parse error", e);
+          console.error('WS Parse error', e);
         }
       };
 
@@ -134,95 +163,71 @@ export const AudioStreamerComponent: React.FC = () => {
       const audioCtx = new AudioCtx();
       const analyser = audioCtx.createAnalyser();
       analyser.fftSize = 64;
-
       const source = audioCtx.createMediaStreamSource(stream);
       source.connect(analyser);
-
       audioContextRef.current = audioCtx;
       analyserRef.current = analyser;
 
       const dataArray = new Uint8Array(analyser.frequencyBinCount);
-
       const updateSpectrum = () => {
         if (!analyserRef.current) return;
         analyserRef.current.getByteFrequencyData(dataArray);
-
-        const newLevels = [];
+        const newLevels: number[] = [];
         const step = Math.floor(dataArray.length / 16) || 1;
         for (let i = 0; i < 16; i++) {
           const val = dataArray[i * step] || 0;
           newLevels.push(Math.max(15, Math.min(100, Math.round((val / 255) * 100))));
         }
         setAudioLevels(newLevels);
-
         animFrameRef.current = requestAnimationFrame(updateSpectrum);
       };
-
       updateSpectrum();
     } catch (e) {
-      console.warn("Audio Context error", e);
+      console.warn('Audio Context error', e);
     }
   };
 
   const initSpeechRecognition = () => {
     const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
     if (!SpeechRecognition) {
-      setStatusError("Web Speech Recognition API is not supported in this browser. Please use Chrome, Edge, or Brave.");
+      setStatusError('Web Speech Recognition API is not supported in this browser. Please use Chrome, Edge, or Brave.');
       return null;
     }
-
     const recognition = new SpeechRecognition();
     recognition.continuous = true;
     recognition.interimResults = true;
     recognition.lang = sttLanguage;
-
     let interimTranscript = '';
-
     recognition.onresult = (event: any) => {
       let finalTranscript = '';
       for (let i = event.resultIndex; i < event.results.length; ++i) {
-        if (event.results[i].isFinal) {
-          finalTranscript += event.results[i][0].transcript;
-        } else {
-          interimTranscript += event.results[i][0].transcript;
-        }
+        if (event.results[i].isFinal) finalTranscript += event.results[i][0].transcript;
+        else interimTranscript += event.results[i][0].transcript;
       }
       const activeText = finalTranscript || interimTranscript;
-      if (activeText.trim()) {
-        setTranscribedText(activeText);
-      }
+      if (activeText.trim()) setTranscribedText(activeText);
     };
-
     recognition.onerror = (event: any) => {
-      console.warn("Speech Recognition Error:", event.error);
+      console.warn('Speech Recognition Error:', event.error);
     };
-
     return recognition;
   };
 
   const processRealRAGPipeline = async (queryText: string, sttDurationMs: number = 35) => {
     if (!queryText.trim()) {
-      setStatusError("No speech detected. Please speak into your microphone or type a query.");
+      setStatusError('No speech detected. Please speak into your microphone or type a query.');
       setStage('IDLE');
       return;
     }
-
     setStatusError(null);
     setStage('SEARCHING');
-
-    const result = await runModelHarness(queryText, {
-      strategy: activeStrategy,
-      topK: 3
-    });
-
+    const result = await runModelHarness(queryText, { strategy: activeStrategy, topK: 3 });
     setHarnessDetails(result);
     setRetrievedChunks(result.chunksUsed);
     setStage('STREAMING');
-
     const fullText = result.answer;
     let currentIdx = 0;
     setStreamedResponse('');
-    
     const interval = setInterval(() => {
       currentIdx += 4;
       setStreamedResponse(fullText.slice(0, currentIdx));
@@ -232,16 +237,14 @@ export const AudioStreamerComponent: React.FC = () => {
         setStage('COMPLETE');
       }
     }, 15);
-
     const measuredT2 = Math.round(result.latency.retrievalMs);
     const measuredT3 = Math.round(result.latency.harnessMs + result.latency.generationMs);
     const measuredTotal = Math.round(sttDurationMs + result.latency.totalMs);
-
     setMetrics({
       t1: Math.round(sttDurationMs),
       t2: Math.max(1, measuredT2),
       t3: Math.max(1, measuredT3),
-      total: measuredTotal
+      total: measuredTotal,
     });
   };
 
@@ -256,76 +259,57 @@ export const AudioStreamerComponent: React.FC = () => {
     setStatusError(null);
     recordedChunksRef.current = [];
     recordingStartTimeRef.current = performance.now();
-
     recognitionRef.current = initSpeechRecognition();
     if (recognitionRef.current) {
       try {
         recognitionRef.current.start();
       } catch (e) {}
     }
-
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: { sampleRate: 16000, channelCount: 1 } });
       setMicPermission('granted');
-
       visualizeAudio(stream);
-
       const mediaRecorder = new MediaRecorder(stream, { mimeType: 'audio/webm' });
       mediaRecorderRef.current = mediaRecorder;
-
       mediaRecorder.ondataavailable = (event) => {
         if (event.data.size > 0) {
           recordedChunksRef.current.push(event.data);
-          setTotalBytesSent(prev => prev + event.data.size);
-          setPacketCount(prev => prev + 1);
-
+          setTotalBytesSent((prev) => prev + event.data.size);
+          setPacketCount((prev) => prev + 1);
           if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-            event.data.arrayBuffer().then(buffer => {
-              wsRef.current?.send(buffer);
-            });
+            event.data.arrayBuffer().then((buffer) => wsRef.current?.send(buffer));
           }
         }
       };
-
       mediaRecorder.start(100);
       setIsRecording(true);
       setStage('LISTENING');
     } catch (err) {
       setMicPermission('denied');
-      setStatusError("Microphone access denied. Please grant microphone permissions in browser settings.");
+      setStatusError('Microphone access denied. Please grant microphone permissions in browser settings.');
     }
   };
 
   const stopStreamingAudio = () => {
     const recordDuration = Math.round(performance.now() - recordingStartTimeRef.current);
-
     if (mediaRecorderRef.current && isRecording) {
       mediaRecorderRef.current.stop();
       setIsRecording(false);
     }
-
     if (recognitionRef.current) {
       try {
         recognitionRef.current.stop();
       } catch (e) {}
     }
-
-    if (animFrameRef.current) {
-      cancelAnimationFrame(animFrameRef.current);
-    }
-
-    if (audioContextRef.current) {
-      audioContextRef.current.close().catch(() => {});
-    }
-
+    if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
+    if (audioContextRef.current) audioContextRef.current.close().catch(() => {});
     if (recordedChunksRef.current.length > 0) {
       const blob = new Blob(recordedChunksRef.current, { type: 'audio/webm' });
       const url = URL.createObjectURL(blob);
       setAudioPlaybackUrl(url);
     }
-
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify({ event: "PROCESS_AUDIO" }));
+      wsRef.current.send(JSON.stringify({ event: 'PROCESS_AUDIO' }));
     } else {
       setTimeout(() => {
         processRealRAGPipeline(transcribedText, Math.min(60, Math.max(25, recordDuration / 10)));
@@ -333,11 +317,24 @@ export const AudioStreamerComponent: React.FC = () => {
     }
   };
 
+  const executeRAGQuery = (queryText: string) => {
+    if (!queryText.trim()) return;
+    setTranscribedText(queryText);
+    setStreamedResponse('');
+    setRetrievedChunks([]);
+    setStage('SEARCHING');
+
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ event: 'PROCESS_TEXT', text: queryText }));
+    } else {
+      processRealRAGPipeline(queryText, 0);
+    }
+  };
+
   const handleTextSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!textInput.trim()) return;
-    setTranscribedText(textInput);
-    processRealRAGPipeline(textInput, 0);
+    executeRAGQuery(textInput);
   };
 
   const handleSpeakTTS = () => {
@@ -351,266 +348,380 @@ export const AudioStreamerComponent: React.FC = () => {
   };
 
   return (
-    <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl space-y-6">
-      {/* Top Controls & Header */}
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-4">
-        <div>
-          <h2 className="text-xl font-bold text-white flex items-center gap-2">
-            <Mic className="w-5 h-5 text-sky-400" />
-            Speech-to-Text Voice RAG Engine (Hindi & English)
-          </h2>
-          <p className="text-xs text-slate-400 mt-0.5">
-            Voice pipeline with Sarvam AI Indic STT, multilingual MSMARCO-XI dataset, and sub-200ms latency
-          </p>
-        </div>
-
-        <div className="flex items-center gap-3">
-          {/* Strategy Selector */}
-          <div className="flex items-center bg-slate-950 px-2 py-1 rounded-lg border border-slate-800 text-xs">
-            <span className="text-slate-400 font-medium mr-1.5 flex items-center gap-1">
-              <Layers className="w-3.5 h-3.5 text-indigo-400" /> Strategy:
-            </span>
-            <select
-              value={activeStrategy}
-              onChange={(e) => setActiveStrategy(e.target.value as ChunkingStrategy)}
-              className="bg-slate-900 text-indigo-400 font-semibold px-2 py-0.5 rounded focus:outline-none"
-            >
-              <option value="fixed">Fixed-Size</option>
-              <option value="semantic">Semantic</option>
-              <option value="metadata">Metadata-Aware</option>
-              <option value="parent_child">Parent-Child</option>
-            </select>
+    <div className="space-y-8">
+      {/* === Hydrophone bay — the lead instrument === */}
+      <section className="buoy-bezel p-8 sm:p-10 relative">
+        <CornerScrews />
+        <div className="flex flex-wrap items-end justify-between gap-6">
+          <div className="max-w-[44ch]">
+            <div className="buoy-stamp">Hydrophone · Channel 04</div>
+            <h2 className="buoy-display buoy-display--ink text-[34px] sm:text-[40px] mt-2">
+              Press the brass hydrophone
+            </h2>
+            <p className="font-body text-[14px] text-paper-ink/70 mt-3">
+              A live microphone stream is sampled at 16 kHz, transcribed by
+              Sarvam AI or the Web Speech API, then handed to the Rust Axum
+              harness over WebSocket. Retrieval, grounding, and refusal run
+              before the answer streams back.
+            </p>
           </div>
 
-          {/* Language Selector */}
-          <div className="flex items-center bg-slate-950 px-2.5 py-1 rounded-lg border border-slate-800 text-xs">
-            <span className="text-slate-400 font-medium mr-1.5 flex items-center gap-1">
-              <Globe className="w-3.5 h-3.5 text-emerald-400" /> STT Lang:
-            </span>
-            <select
-              value={sttLanguage}
-              onChange={(e) => setSttLanguage(e.target.value as any)}
-              className="bg-slate-900 text-emerald-400 font-bold px-2 py-0.5 rounded focus:outline-none"
-            >
-              <option value="hi-IN">Hindi (हिन्दी)</option>
-              <option value="en-US">English (en-US)</option>
-            </select>
-          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Language */}
+            <label className="flex items-center gap-2 px-3 py-2 rounded-lg border border-paper-ink/15 bg-paper-50/60 text-[12px] font-mono uppercase tracking-[0.14em]">
+              <Globe className="w-3.5 h-3.5 text-tide-700" />
+              <span className="text-paper-ink/55">STT</span>
+              <select
+                value={sttLanguage}
+                onChange={(e) => setSttLanguage(e.target.value as any)}
+                className="bg-transparent text-paper-ink font-semibold focus:outline-none"
+              >
+                <option value="hi-IN">हिन्दी · Hindi</option>
+                <option value="en-US">English · en-US</option>
+                <option value="bn-IN">বাংলা · Bengali</option>
+              </select>
+            </label>
 
-          {/* Mic Permission Badge */}
-          <div className={`px-3 py-1 rounded-full text-xs font-bold flex items-center gap-1.5 border ${
-            micPermission === 'granted'
-              ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
-              : micPermission === 'denied'
-              ? 'bg-rose-500/10 border-rose-500/30 text-rose-400'
-              : 'bg-amber-500/10 border-amber-500/30 text-amber-400'
-          }`}>
-            <Radio className="w-3.5 h-3.5" />
-            <span>Mic: {micPermission.toUpperCase()}</span>
-          </div>
+            {/* Strategy */}
+            <label className="flex items-center gap-2 px-3 py-2 rounded-lg border border-paper-ink/15 bg-paper-50/60 text-[12px] font-mono uppercase tracking-[0.14em]">
+              <Layers className="w-3.5 h-3.5 text-coral-600" />
+              <span className="text-paper-ink/55">Sensor</span>
+              <select
+                value={activeStrategy}
+                onChange={(e) => setActiveStrategy(e.target.value as ChunkingStrategy)}
+                className="bg-transparent text-paper-ink font-semibold focus:outline-none"
+              >
+                <option value="fixed">fixed · sliding</option>
+                <option value="semantic">semantic · boundary</option>
+                <option value="metadata">metadata · header</option>
+                <option value="parent_child">parent-child · hier</option>
+              </select>
+            </label>
 
-          <button
-            onClick={connectWebSocket}
-            className={`px-3 py-1 rounded-full text-xs font-bold flex items-center gap-1.5 border transition-all ${
-              wsConnected
-                ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
-                : 'bg-amber-500/10 border-amber-500/30 text-amber-400 hover:bg-amber-500/20'
-            }`}
-            title="Click to reconnect Rust WebSocket"
-          >
-            <span className={`w-2 h-2 rounded-full ${wsConnected ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'}`}></span>
-            <span>{wsConnected ? 'Rust WS Online' : 'WS Reconnect'}</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Preset Query Chips */}
-      <div className="flex flex-wrap items-center gap-2 text-xs">
-        <span className="text-slate-400 font-semibold">Try {sttLanguage === 'hi-IN' ? 'Hindi' : 'English'} Prompt:</span>
-        {SAMPLE_QUERIES[sttLanguage].map((q, idx) => (
-          <button
-            key={idx}
-            onClick={() => {
-              setTextInput(q);
-              setTranscribedText(q);
-              processRealRAGPipeline(q, 0);
-            }}
-            className="bg-slate-950 hover:bg-slate-800 border border-slate-800 text-slate-300 hover:text-white px-3 py-1 rounded-lg text-xs transition-colors truncate max-w-xs"
-          >
-            &quot;{q}&quot;
-          </button>
-        ))}
-      </div>
-
-      {statusError && (
-        <div className="bg-rose-950/40 border border-rose-500/50 p-3.5 rounded-xl text-xs text-rose-300 flex items-center gap-2">
-          <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
-          <span>{statusError}</span>
-        </div>
-      )}
-
-      {/* Mic Record Console */}
-      <div className="flex flex-col items-center justify-center p-8 bg-slate-950/80 rounded-xl border border-slate-800 relative overflow-hidden space-y-6">
-        <div className="flex items-end justify-center gap-1.5 h-16 w-full max-w-md px-4">
-          {audioLevels.map((level, idx) => (
-            <span
-              key={idx}
-              className={`w-2.5 rounded-full transition-all duration-75 ${
-                isRecording
-                  ? 'bg-gradient-to-t from-sky-500 to-emerald-400 shadow-md shadow-sky-500/30'
-                  : 'bg-slate-800'
+            {/* Mic permission */}
+            <div
+              className={`buoy-pill ${
+                micPermission === 'granted'
+                  ? 'buoy-pill--reef'
+                  : micPermission === 'denied'
+                  ? 'buoy-pill--coral'
+                  : 'buoy-pill--brass'
               }`}
-              style={{ height: `${isRecording ? level : 15}%` }}
-            ></span>
-          ))}
-        </div>
-
-        <button
-          onClick={isRecording ? stopStreamingAudio : startStreamingAudio}
-          className={`w-24 h-24 rounded-full flex flex-col items-center justify-center gap-1 font-semibold transition-all duration-300 shadow-2xl ${
-            isRecording
-              ? 'bg-rose-500 text-white ring-8 ring-rose-500/30 scale-105'
-              : 'bg-gradient-to-tr from-sky-500 to-indigo-600 hover:from-sky-400 hover:to-indigo-500 text-white shadow-sky-500/20 hover:scale-105'
-          }`}
-        >
-          {isRecording ? (
-            <>
-              <MicOff className="w-8 h-8 animate-pulse" />
-              <span className="text-[10px] tracking-wider uppercase">Listening</span>
-            </>
-          ) : (
-            <>
-              <Mic className="w-8 h-8" />
-              <span className="text-[10px] tracking-wider uppercase">{sttLanguage === 'hi-IN' ? 'बोलें (Speak)' : 'Speak Query'}</span>
-            </>
-          )}
-        </button>
-
-        <div className="flex flex-wrap items-center justify-center gap-3 text-xs">
-          <div className="bg-slate-900 px-4 py-1.5 rounded-full border border-slate-800 text-slate-300">
-            Pipeline State: <span className="text-sky-400 font-mono font-bold uppercase">{stage}</span>
-          </div>
-
-          <div className="bg-slate-900 px-4 py-1.5 rounded-full border border-slate-800 text-slate-300 font-mono">
-            Packets: <span className="text-emerald-400 font-bold">{packetCount}</span> ({Math.round(totalBytesSent / 1024)} KB)
-          </div>
-        </div>
-      </div>
-
-      {/* Text Query Input Form */}
-      <form onSubmit={handleTextSubmit} className="flex items-center gap-2">
-        <input
-          type="text"
-          placeholder={sttLanguage === 'hi-IN' ? "हिंदी में प्रश्न टाइप करें (उदा. चंद्रयान-3 के मुख्य घटक क्या हैं?)..." : "Type a question in English..."}
-          value={textInput}
-          onChange={(e) => setTextInput(e.target.value)}
-          className="flex-1 bg-slate-950 border border-slate-800 text-white text-xs px-4 py-3 rounded-xl focus:outline-none focus:border-sky-500 transition-colors"
-        />
-        <button
-          type="submit"
-          className="bg-sky-500 hover:bg-sky-400 text-white px-5 py-3 rounded-xl text-xs font-semibold flex items-center gap-2 transition-colors shadow-lg shadow-sky-500/10"
-        >
-          <Send className="w-4 h-4" />
-          Execute RAG
-        </button>
-      </form>
-
-
-
-      {/* Transcribed Text Box */}
-      <div className="bg-slate-950 p-4 rounded-xl border border-slate-800 space-y-1">
-        <div className="flex items-center justify-between">
-          <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
-            STT Transcribed Speech Input ({sttLanguage === 'hi-IN' ? 'हिन्दी' : 'English'}):
-          </span>
-          <span className="text-[10px] text-sky-400 font-mono font-bold">
-            {transcribedText ? 'Speech Transcribed' : 'Listening for Voice...'}
-          </span>
-        </div>
-        <p className="text-xs text-white font-mono font-bold bg-slate-900 p-2.5 rounded-lg border border-slate-800 min-h-[40px] flex items-center">
-          {transcribedText || <span className="text-slate-500 font-normal italic">Speak into your microphone... Spoken words will transcribe here in real time.</span>}
-        </p>
-      </div>
-
-      {/* RAG Answer Display */}
-      {streamedResponse && (
-        <div className="bg-slate-950 p-5 rounded-xl border border-slate-800 space-y-4">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-white flex items-center gap-1.5">
-              <Sparkles className="w-4 h-4 text-sky-400" />
-              RAG Answer (Harness Orchestration)
-            </span>
-            <button
-              onClick={handleSpeakTTS}
-              className="text-xs text-sky-400 hover:text-sky-300 flex items-center gap-1 font-semibold"
             >
-              <Volume2 className="w-3.5 h-3.5" /> Listen Audio
+              <Radio className="w-3 h-3" />
+              Mic · {micPermission}
+            </div>
+
+            <button
+              onClick={connectWebSocket}
+              className={`buoy-pill ${wsConnected ? 'buoy-pill--reef' : 'buoy-pill--brass'}`}
+              title="Click to reconnect Rust WebSocket"
+            >
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  wsConnected ? 'bg-reef-500 buoy-indicator' : 'bg-brass-500'
+                }`}
+              />
+              {wsConnected ? 'Rust WS online' : 'Reconnect WS'}
+            </button>
+          </div>
+        </div>
+
+        {/* Hydrophone console — the visual centrepiece */}
+        <div className="mt-10 buoy-sea rounded-[18px] p-8 relative overflow-hidden">
+          <CornerScrews tone="sea" />
+          <div className="flex flex-col items-center">
+            {/* Hydrophone waveform — bars tied to live audioLevels */}
+            <div className="flex items-end justify-center gap-[5px] h-20 w-full max-w-[520px] px-2 mb-7">
+              {audioLevels.map((level, idx) => {
+                const live = isRecording;
+                return (
+                  <span
+                    key={idx}
+                    className="w-[7px] rounded-full transition-[height] duration-75 ease-out"
+                    style={{
+                      height: `${live ? level : 18}%`,
+                      background: live
+                        ? idx % 2 === 0
+                          ? 'linear-gradient(180deg, #66c5d2 0%, #1d6e8a 100%)'
+                          : 'linear-gradient(180deg, #f9c0a8 0%, #d65a2c 100%)'
+                        : '#1f2614',
+                      boxShadow: live ? '0 0 0 1px rgba(102,197,210,0.35)' : 'none',
+                    }}
+                  />
+                );
+              })}
+            </div>
+
+            <button
+              type="button"
+              onClick={isRecording ? stopStreamingAudio : startStreamingAudio}
+              data-active={isRecording}
+              className="buoy-mic"
+              aria-label={isRecording ? 'Stop listening' : 'Press to speak'}
+            >
+              <span className="buoy-mic__core flex flex-col items-center gap-1">
+                {isRecording ? <MicOff className="w-7 h-7" /> : <Mic className="w-7 h-7" />}
+                <span className="text-[9.5px] tracking-[0.18em] uppercase font-mono">
+                  {isRecording ? 'Release' : sttLanguage === 'hi-IN' ? 'बोलें' : sttLanguage === 'bn-IN' ? 'বলুন' : 'Speak'}
+                </span>
+              </span>
+            </button>
+
+            <div className="mt-7 flex flex-wrap items-center justify-center gap-3 text-[11px] buoy-log buoy-log--sea">
+              <span className="flex items-center gap-1.5">
+                <Activity className="w-3 h-3" />
+                Stage · <span className="text-tide-300">{STAGE_LABEL[stage] ?? stage}</span>
+              </span>
+              <span>·</span>
+              <span>
+                Packets <span className="text-paper-100 buoy-num">{packetCount}</span> ·{' '}
+                <span className="buoy-num">{Math.round(totalBytesSent / 1024)} KB</span>
+              </span>
+              {audioPlaybackUrl && (
+                <>
+                  <span>·</span>
+                  <a
+                    href={audioPlaybackUrl}
+                    download="hydrophone-capture.webm"
+                    className="underline decoration-brass-300/60 underline-offset-2 hover:text-paper-100"
+                  >
+                    Capture saved
+                  </a>
+                </>
+              )}
+            </div>
+          </div>
+
+          {/* The single hand-authored motion — a slow tide sweep across the bay */}
+          <div className="absolute inset-x-0 bottom-0 h-[1px] bg-tide-300/30 overflow-hidden">
+            <div className="buoy-tide-sweep h-full w-1/3 bg-gradient-to-r from-transparent via-tide-300/80 to-transparent" />
+          </div>
+        </div>
+
+        {statusError && (
+          <div className="mt-5 flex items-start gap-2 px-4 py-3 rounded-lg border border-sun-700 bg-sun-400/15 text-sun-700 text-[13px]">
+            <AlertCircle className="w-4 h-4 mt-[1px] shrink-0" />
+            <span>{statusError}</span>
+          </div>
+        )}
+      </section>
+
+      {/* === Textual query — for environments without a working microphone === */}
+      <section className="grid grid-cols-1 lg:grid-cols-[2fr_1fr] gap-6">
+        <form onSubmit={handleTextSubmit} className="buoy-bezel p-6 relative">
+          <CornerScrews />
+          <div className="buoy-stamp">Bridge log · manual query</div>
+          <h3 className="buoy-display buoy-display--ink text-[22px] mt-1.5">
+            Or send a written transmission
+          </h3>
+          <div className="mt-4 flex items-stretch gap-3">
+            <input
+              type="text"
+              placeholder={
+                sttLanguage === 'hi-IN'
+                  ? 'हिंदी में प्रश्न टाइप करें — जैसे चंद्रयान-3 के मुख्य घटक क्या हैं?'
+                  : sttLanguage === 'bn-IN'
+                  ? 'বাংলায় প্রশ্ন লিখুন — যেমন চন্দ্রযান-৩ এর প্রধান উপাদান কী কী?'
+                  : 'Type a question in English — e.g. Who developed UPI?'
+              }
+              value={textInput}
+              onChange={(e) => setTextInput(e.target.value)}
+              className="flex-1 bg-paper-50 border border-paper-ink/20 text-paper-ink font-body text-[14px] px-4 py-3 rounded-lg focus:outline-none focus:border-coral-500"
+            />
+            <button type="submit" className="buoy-button buoy-button--coral">
+              <Send className="w-4 h-4" />
+              Execute RAG
             </button>
           </div>
 
-          <p className="text-sm text-slate-100 leading-relaxed font-sans font-medium whitespace-pre-line">
+          <div className="mt-5 flex flex-wrap items-center gap-2">
+            <span className="buoy-stamp mr-1">Preset · {sttLanguage.split('-')[0].toUpperCase()}</span>
+            <button
+              type="button"
+              onClick={() => {
+                const pool = SAMPLE_QUERIES[sttLanguage] || SAMPLE_QUERIES['en-US'];
+                const randomQ = pool[Math.floor(Math.random() * pool.length)];
+                setTextInput(randomQ);
+                executeRAGQuery(randomQ);
+              }}
+              className="px-3 py-1.5 border border-coral-500/40 bg-coral-500/10 text-coral-600 hover:bg-coral-500/20 font-mono text-[12px] rounded-md flex items-center gap-1.5 transition-colors cursor-pointer font-semibold"
+              title="Pick and execute a random verified MSMARCO-XI query"
+            >
+              <Shuffle className="w-3.5 h-3.5" />
+              Random Preset
+            </button>
+            {SAMPLE_QUERIES[sttLanguage]?.slice(0, 3).map((q, idx) => (
+              <button
+                key={idx}
+                type="button"
+                onClick={() => {
+                  setTextInput(q);
+                  executeRAGQuery(q);
+                }}
+                className="px-3 py-1.5 border border-paper-ink/20 bg-paper-50 text-paper-ink/80 hover:text-paper-ink hover:border-coral-500 rounded-md text-[12px] truncate max-w-[240px] text-left"
+                title={q}
+              >
+                &ldquo;{q}&rdquo;
+              </button>
+            ))}
+          </div>
+        </form>
+
+        {/* Transcribed text — read-only instrument readout */}
+        <div className="buoy-bezel p-6 relative">
+          <CornerScrews />
+          <div className="buoy-stamp">STT · transcribed speech</div>
+          <h3 className="buoy-display buoy-display--ink text-[22px] mt-1.5">
+            Hydrophone transcript
+          </h3>
+          <div className="mt-4 bg-paper-50 border border-paper-ink/15 rounded-lg p-4 min-h-[112px] font-body text-[14px] leading-relaxed text-paper-ink">
+            {transcribedText || (
+              <span className="text-paper-ink/45 italic">
+                Listening for signal — speak into the brass hydrophone above, or fire a preset query. Transcribed text appears here in real time.
+              </span>
+            )}
+          </div>
+          <div className="buoy-stamp mt-3 text-right">
+            {transcribedText ? 'Speech transcribed' : 'Awaiting voice'}
+          </div>
+        </div>
+      </section>
+
+      {/* === Streamed answer === */}
+      {streamedResponse && (
+        <section className="buoy-bezel p-8 relative">
+          <CornerScrews />
+          <div className="flex items-end justify-between flex-wrap gap-3">
+            <div>
+              <div className="buoy-stamp">Channel · returned answer</div>
+              <h3 className="buoy-display buoy-display--coral text-[30px] mt-1.5">
+                RAG response
+              </h3>
+            </div>
+            <button
+              onClick={handleSpeakTTS}
+              className="buoy-pill buoy-pill--tide"
+            >
+              <Volume2 className="w-3 h-3" />
+              Listen
+            </button>
+          </div>
+
+          <p className="mt-5 font-body text-[15px] leading-[1.65] text-paper-ink whitespace-pre-line">
             {streamedResponse}
           </p>
 
-          {/* Model Harness Tools & Guardrails Status Badges */}
           {harnessDetails && (
-            <div className="pt-3 border-t border-slate-800 flex flex-wrap items-center gap-2 text-xs">
-              <span className="text-slate-400 text-[11px]">Harness Tools Executed:</span>
-              {harnessDetails.toolsCalled.map(tool => (
-                <span key={tool} className="bg-indigo-950 text-indigo-300 border border-indigo-800 px-2 py-0.5 rounded font-mono text-[10px]">
+            <div className="mt-6 buoy-rule mb-6" />
+          )}
+
+          {harnessDetails && (
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="buoy-stamp mr-1">Harness tools</span>
+              {harnessDetails.toolsCalled.map((tool) => (
+                <span
+                  key={tool}
+                  className="font-mono text-[11px] px-2.5 py-1 rounded border border-tide-700/40 bg-tide-300/15 text-tide-700"
+                >
                   {tool}()
                 </span>
               ))}
-              <span className={`px-2 py-0.5 rounded font-mono text-[10px] ml-auto ${
-                harnessDetails.guardrails.passed
-                  ? 'bg-emerald-950 text-emerald-400 border border-emerald-800'
-                  : 'bg-rose-950 text-rose-400 border border-rose-800'
-              }`}>
-                Guardrails: {harnessDetails.guardrails.passed ? 'PASSED' : harnessDetails.guardrails.flag}
+              <span
+                className={`font-mono text-[11px] px-2.5 py-1 rounded border ml-auto ${
+                  harnessDetails.guardrails.passed
+                    ? 'border-reef-700/40 bg-reef-300/15 text-reef-700'
+                    : 'border-sun-700/40 bg-sun-400/15 text-sun-700'
+                }`}
+              >
+                Guardrails ·{' '}
+                {harnessDetails.guardrails.passed ? 'PASSED' : harnessDetails.guardrails.flag}
               </span>
             </div>
           )}
 
-          {/* Retrieved Chunks Preview */}
           {retrievedChunks.length > 0 && (
-            <div className="pt-3 border-t border-slate-800 space-y-2">
-              <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
-                Retrieved Context Chunks ({retrievedChunks.length}):
-              </span>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+            <div className="mt-7 space-y-3">
+              <div className="buoy-stamp">Retrieved context chunks · {retrievedChunks.length}</div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 {retrievedChunks.map((c, i) => (
-                  <div key={c.id || i} className="bg-slate-900 p-2.5 rounded-lg border border-slate-800 text-xs">
-                    <span className="font-bold text-sky-400 block text-[10px]">{c.metadata?.title}</span>
-                    <p className="text-slate-300 text-[11px] line-clamp-3 mt-0.5">{c.text}</p>
-                  </div>
+                  <article
+                    key={c.id || i}
+                    className="bg-paper-50 border border-paper-ink/15 rounded-lg p-4"
+                  >
+                    <div className="flex items-center gap-2 mb-1">
+                      <span className="buoy-num text-[10px] text-paper-ink/45">
+                        {String(i + 1).padStart(2, '0')}
+                      </span>
+                      <h4 className="font-body font-semibold text-[13px] text-coral-700 truncate">
+                        {c.metadata?.title}
+                      </h4>
+                    </div>
+                    <p className="font-body text-[12.5px] leading-relaxed text-paper-ink/85 line-clamp-3">
+                      {c.text}
+                    </p>
+                  </article>
                 ))}
               </div>
             </div>
           )}
 
-          {/* Latency Breakdown */}
           {metrics.t1 !== undefined && (
-            <div className="pt-3 border-t border-slate-900 grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] font-mono">
-              <div className="bg-slate-900 p-2 rounded border border-slate-800">
-                <span className="text-slate-400 block">T1 (STT):</span>
-                <span className="text-sky-400 font-bold">{metrics.t1} ms</span>
-              </div>
-              <div className="bg-slate-900 p-2 rounded border border-slate-800">
-                <span className="text-slate-400 block">T2 (Vector DB):</span>
-                <span className="text-emerald-400 font-bold">{metrics.t2 ?? 0} ms</span>
-              </div>
-              <div className="bg-slate-900 p-2 rounded border border-slate-800">
-                <span className="text-slate-400 block">T3 (Harness/LLM):</span>
-                <span className="text-amber-400 font-bold">{metrics.t3 ?? 0} ms</span>
-              </div>
-              <div className="bg-slate-900 p-2 rounded border border-slate-800">
-                <span className="text-slate-400 block">Total Measured:</span>
-                <span className="text-purple-400 font-bold">{metrics.total ?? 0} ms</span>
-              </div>
+            <div className="mt-7 grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <KPI label="T1 · STT" value={metrics.t1} suffix="ms" tone="tide" />
+              <KPI label="T2 · Vector DB" value={metrics.t2 ?? 0} suffix="ms" tone="reef" />
+              <KPI label="T3 · Harness / LLM" value={metrics.t3 ?? 0} suffix="ms" tone="brass" />
+              <KPI label="Total measured" value={metrics.total ?? 0} suffix="ms" tone="coral" />
             </div>
           )}
-        </div>
+        </section>
       )}
     </div>
   );
 };
+
+/* === Brass engraved screws at the corners of every bezel plate === */
+function CornerScrews({ tone = 'paper' }: { tone?: 'paper' | 'sea' }) {
+  const positions = [
+    'top-3 left-3',
+    'top-3 right-3',
+    'bottom-3 left-3',
+    'bottom-3 right-3',
+  ];
+  return (
+    <>
+      {positions.map((p, i) => (
+        <span key={i} className={`absolute ${p} buoy-screw`} aria-hidden />
+      ))}
+    </>
+  );
+}
+
+/* === KPI tile — engraved large numeral === */
+function KPI({
+  label,
+  value,
+  suffix,
+  tone,
+}: {
+  label: string;
+  value: number;
+  suffix: string;
+  tone: 'tide' | 'reef' | 'coral' | 'brass';
+}) {
+  const colour: Record<string, string> = {
+    tide: 'text-tide-700',
+    reef: 'text-reef-700',
+    coral: 'text-coral-700',
+    brass: 'text-brass-700',
+  };
+  return (
+    <div className="bg-paper-50 border border-paper-ink/15 rounded-lg p-4">
+      <div className="buoy-stamp">{label}</div>
+      <div className={`buoy-kpi text-[34px] mt-1 ${colour[tone]}`}>
+        <span>{value}</span>
+        <span className="text-[14px] font-mono ml-1.5 text-paper-ink/55">{suffix}</span>
+      </div>
+    </div>
+  );
+}
