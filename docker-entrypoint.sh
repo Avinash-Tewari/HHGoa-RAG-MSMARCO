@@ -14,8 +14,7 @@ sleep 2
 # Start Next.js frontend on assigned port (Render / HF / local)
 APP_PORT=${PORT:-10000}
 echo "[*] Starting Next.js frontend on port $APP_PORT..."
-cd frontend
-PORT=$APP_PORT node server.js &
+npx next start -p $APP_PORT -H 0.0.0.0 &
 NODE_PID=$!
 
 echo "[OK] Both services started."
