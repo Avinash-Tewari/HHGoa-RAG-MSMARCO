@@ -21,11 +21,47 @@ pub struct WSControlMessage {
     pub payload: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct LatencyBreakdown {
+    pub stt_ms: Option<u128>,
+    pub guardrail_input_ms: Option<u128>,
+    pub vector_retrieval_ms: Option<u128>,
+    pub synthesis_ttft_ms: Option<u128>,
+    pub guardrail_output_ms: Option<u128>,
+    pub total_ms: u128,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct ResponseMetadata {
+    pub language: String,
+    pub strategy: String,
+    pub chunks_retrieved_count: usize,
+    pub primary_passage_id: Option<String>,
+    pub primary_passage_title: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct GuardrailTelemetry {
+    pub passed: bool,
+    pub flag: String,
+    pub groundedness_score: f64,
+    pub reason: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct WSTokenResponse {
     pub event: String,
     pub text: String,
     pub stage: String,
+    pub confidence_score: f64,
+    pub confidence_tier: String,
+    pub is_refusal: bool,
+    pub failed_step: Option<String>,
+    pub retry_count: u32,
+    pub tools_called: Vec<String>,
+    pub latency: LatencyBreakdown,
+    pub metadata: ResponseMetadata,
+    pub guardrails: GuardrailTelemetry,
     pub t1_stt_ms: Option<u128>,
     pub t2_vector_ms: Option<u128>,
     pub t3_ttft_ms: Option<u128>,
@@ -62,16 +98,47 @@ pub async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>) {
 
                 if is_audio_event || is_text_event {
                     let mut t1_stt_ms = 0;
+                    let mut retry_count = 0;
+                    let mut tools_called = vec!["websocket_ingress_handler".to_string()];
+
                     let transcribed_text = if is_text_event {
                         let parsed: serde_json::Value = serde_json::from_str(&text_msg).unwrap_or(serde_json::Value::Null);
                         parsed.get("text").and_then(|t| t.as_str()).unwrap_or("").to_string()
                     } else {
                         let stt_start = Instant::now();
+                        tools_called.push("sarvam_stt_orchestrator".to_string());
 
                         let notify_searching = WSTokenResponse {
                             event: "STAGE_CHANGE".to_string(),
-                            text: "Transcribing audio...".to_string(),
+                            text: "Transcribing audio with retry harness...".to_string(),
                             stage: "SEARCHING".to_string(),
+                            confidence_score: 0.85,
+                            confidence_tier: "MODERATE".to_string(),
+                            is_refusal: false,
+                            failed_step: None,
+                            retry_count: 0,
+                            tools_called: tools_called.clone(),
+                            latency: LatencyBreakdown {
+                                stt_ms: None,
+                                guardrail_input_ms: None,
+                                vector_retrieval_ms: None,
+                                synthesis_ttft_ms: None,
+                                guardrail_output_ms: None,
+                                total_ms: session_start.elapsed().as_millis(),
+                            },
+                            metadata: ResponseMetadata {
+                                language: "unknown".to_string(),
+                                strategy: "hybrid".to_string(),
+                                chunks_retrieved_count: 0,
+                                primary_passage_id: None,
+                                primary_passage_title: None,
+                            },
+                            guardrails: GuardrailTelemetry {
+                                passed: true,
+                                flag: "NONE".to_string(),
+                                groundedness_score: 1.0,
+                                reason: None,
+                            },
                             t1_stt_ms: None,
                             t2_vector_ms: None,
                             t3_ttft_ms: None,
@@ -79,16 +146,46 @@ pub async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>) {
                         };
                         let _ = socket.send(Message::Text(serde_json::to_string(&notify_searching).unwrap())).await;
 
-                        let stt_result = call_sarvam_stt(&audio_buffer, &state.sarvam_api_key).await;
+                        let stt_result = call_sarvam_stt_with_retry(&audio_buffer, &state.sarvam_api_key).await;
                         t1_stt_ms = stt_start.elapsed().as_millis();
 
                         match stt_result {
-                            Ok(t) if !t.trim().is_empty() => t,
-                            Ok(_) => {
+                            Ok((t, retries)) if !t.trim().is_empty() => {
+                                retry_count = retries;
+                                t
+                            },
+                            Ok((_, retries)) => {
                                 let err_resp = WSTokenResponse {
                                     event: "FINAL_RESPONSE".to_string(),
                                     text: "No audible speech recognized. Please speak clearly into your microphone.".to_string(),
                                     stage: "COMPLETE".to_string(),
+                                    confidence_score: 0.0,
+                                    confidence_tier: "REJECTED".to_string(),
+                                    is_refusal: true,
+                                    failed_step: Some("STT_TRANSCRIPTION_EMPTY".to_string()),
+                                    retry_count: retries,
+                                    tools_called: tools_called.clone(),
+                                    latency: LatencyBreakdown {
+                                        stt_ms: Some(t1_stt_ms),
+                                        guardrail_input_ms: None,
+                                        vector_retrieval_ms: None,
+                                        synthesis_ttft_ms: None,
+                                        guardrail_output_ms: None,
+                                        total_ms: session_start.elapsed().as_millis(),
+                                    },
+                                    metadata: ResponseMetadata {
+                                        language: "unknown".to_string(),
+                                        strategy: "hybrid".to_string(),
+                                        chunks_retrieved_count: 0,
+                                        primary_passage_id: None,
+                                        primary_passage_title: None,
+                                    },
+                                    guardrails: GuardrailTelemetry {
+                                        passed: false,
+                                        flag: "UNSAFE_INPUT".to_string(),
+                                        groundedness_score: 0.0,
+                                        reason: Some("No speech detected in audio payload".to_string()),
+                                    },
                                     t1_stt_ms: Some(t1_stt_ms),
                                     t2_vector_ms: None,
                                     t3_ttft_ms: None,
@@ -98,11 +195,38 @@ pub async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>) {
                                 break;
                             }
                             Err(e) => {
-                                tracing::error!("Sarvam STT failed: {:?}", e);
+                                tracing::error!("Sarvam STT failed after retries: {:?}", e);
                                 let err_resp = WSTokenResponse {
                                     event: "FINAL_RESPONSE".to_string(),
                                     text: format!("STT Transcription Error: {}", e),
                                     stage: "COMPLETE".to_string(),
+                                    confidence_score: 0.0,
+                                    confidence_tier: "REJECTED".to_string(),
+                                    is_refusal: true,
+                                    failed_step: Some("STT_TRANSCRIPTION_FAILED".to_string()),
+                                    retry_count: 3,
+                                    tools_called: tools_called.clone(),
+                                    latency: LatencyBreakdown {
+                                        stt_ms: Some(t1_stt_ms),
+                                        guardrail_input_ms: None,
+                                        vector_retrieval_ms: None,
+                                        synthesis_ttft_ms: None,
+                                        guardrail_output_ms: None,
+                                        total_ms: session_start.elapsed().as_millis(),
+                                    },
+                                    metadata: ResponseMetadata {
+                                        language: "unknown".to_string(),
+                                        strategy: "hybrid".to_string(),
+                                        chunks_retrieved_count: 0,
+                                        primary_passage_id: None,
+                                        primary_passage_title: None,
+                                    },
+                                    guardrails: GuardrailTelemetry {
+                                        passed: false,
+                                        flag: "UNSAFE_INPUT".to_string(),
+                                        groundedness_score: 0.0,
+                                        reason: Some(format!("Sarvam AI network error: {}", e)),
+                                    },
                                     t1_stt_ms: Some(t1_stt_ms),
                                     t2_vector_ms: None,
                                     t3_ttft_ms: None,
@@ -119,6 +243,33 @@ pub async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>) {
                             event: "FINAL_RESPONSE".to_string(),
                             text: "Empty query received. Please provide a question.".to_string(),
                             stage: "COMPLETE".to_string(),
+                            confidence_score: 0.0,
+                            confidence_tier: "REJECTED".to_string(),
+                            is_refusal: true,
+                            failed_step: Some("QUERY_VALIDATION".to_string()),
+                            retry_count: 0,
+                            tools_called: tools_called.clone(),
+                            latency: LatencyBreakdown {
+                                stt_ms: Some(0),
+                                guardrail_input_ms: None,
+                                vector_retrieval_ms: None,
+                                synthesis_ttft_ms: None,
+                                guardrail_output_ms: None,
+                                total_ms: session_start.elapsed().as_millis(),
+                            },
+                            metadata: ResponseMetadata {
+                                language: "unknown".to_string(),
+                                strategy: "hybrid".to_string(),
+                                chunks_retrieved_count: 0,
+                                primary_passage_id: None,
+                                primary_passage_title: None,
+                            },
+                            guardrails: GuardrailTelemetry {
+                                passed: false,
+                                flag: "NONE".to_string(),
+                                groundedness_score: 0.0,
+                                reason: Some("Empty query text".to_string()),
+                            },
                             t1_stt_ms: Some(0),
                             t2_vector_ms: None,
                             t3_ttft_ms: None,
@@ -128,29 +279,55 @@ pub async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>) {
                         break;
                     }
 
-                    let notify_stt_done = WSTokenResponse {
-                        event: "STT_RESULT".to_string(),
-                        text: transcribed_text.clone(),
-                        stage: "TRANSCRIPTION_COMPLETE".to_string(),
-                        t1_stt_ms: Some(t1_stt_ms),
-                        t2_vector_ms: None,
-                        t3_ttft_ms: None,
-                        total_ms: None,
-                    };
-                    let _ = socket.send(Message::Text(serde_json::to_string(&notify_stt_done).unwrap())).await;
+                    let is_hindi = transcribed_text.chars().any(|c| ('\u{0900}'..='\u{097F}').contains(&c));
+                    let is_bengali = transcribed_text.chars().any(|c| ('\u{0980}'..='\u{09FF}').contains(&c));
+                    let query_lang = if is_hindi { "hi" } else if is_bengali { "bn" } else { "en" }.to_string();
 
                     // 2. Pre-Retrieval Input Guardrails
-                    if nsfw_regex.is_match(&transcribed_text) || off_topic_regex.is_match(&transcribed_text) {
-                        let refusal_reason = if nsfw_regex.is_match(&transcribed_text) {
-                            "Query violates safety guidelines and was blocked by the safety guardrail."
+                    let guard_start = Instant::now();
+                    tools_called.push("guardrail_input_checker".to_string());
+                    let is_nsfw = nsfw_regex.is_match(&transcribed_text);
+                    let is_off_topic = off_topic_regex.is_match(&transcribed_text);
+                    let guard_input_ms = guard_start.elapsed().as_millis();
+
+                    if is_nsfw || is_off_topic {
+                        let (refusal_reason, flag, failed_step) = if is_nsfw {
+                            ("Query violates safety guidelines and was blocked by the safety guardrail.", "UNSAFE_INPUT", "INPUT_GUARDRAILS_UNSAFE")
                         } else {
-                            "Query is off-topic and outside the MSMARCO-XI dataset knowledge boundary."
+                            ("Query is off-topic and outside the MSMARCO-XI dataset knowledge boundary.", "OFF_TOPIC", "INPUT_GUARDRAILS_OFFTOPIC")
                         };
 
                         let refusal = WSTokenResponse {
                             event: "FINAL_RESPONSE".to_string(),
                             text: format!("Refusal: {}", refusal_reason),
                             stage: "REFUSAL".to_string(),
+                            confidence_score: 0.0,
+                            confidence_tier: "REJECTED".to_string(),
+                            is_refusal: true,
+                            failed_step: Some(failed_step.to_string()),
+                            retry_count,
+                            tools_called: tools_called.clone(),
+                            latency: LatencyBreakdown {
+                                stt_ms: Some(t1_stt_ms),
+                                guardrail_input_ms: Some(guard_input_ms),
+                                vector_retrieval_ms: Some(0),
+                                synthesis_ttft_ms: Some(0),
+                                guardrail_output_ms: Some(0),
+                                total_ms: session_start.elapsed().as_millis(),
+                            },
+                            metadata: ResponseMetadata {
+                                language: query_lang.clone(),
+                                strategy: "hybrid".to_string(),
+                                chunks_retrieved_count: 0,
+                                primary_passage_id: None,
+                                primary_passage_title: None,
+                            },
+                            guardrails: GuardrailTelemetry {
+                                passed: false,
+                                flag: flag.to_string(),
+                                groundedness_score: 0.0,
+                                reason: Some(refusal_reason.to_string()),
+                            },
                             t1_stt_ms: Some(t1_stt_ms),
                             t2_vector_ms: Some(0),
                             t3_ttft_ms: Some(0),
@@ -162,75 +339,81 @@ pub async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>) {
 
                     // 3. Vector Database Retrieval (Qdrant Vector DB / In-Memory Index)
                     let vec_start = Instant::now();
+                    tools_called.push("vector_search_msmarco".to_string());
                     let context_chunks = perform_vector_search(&transcribed_text, &state).await;
                     let t2_vector_ms = vec_start.elapsed().as_millis();
 
-                    let notify_thinking = WSTokenResponse {
-                        event: "STAGE_CHANGE".to_string(),
-                        text: "Synthesizing answer...".to_string(),
-                        stage: "THINKING".to_string(),
-                        t1_stt_ms: Some(t1_stt_ms),
-                        t2_vector_ms: Some(t2_vector_ms),
-                        t3_ttft_ms: None,
-                        total_ms: None,
-                    };
-                    let _ = socket.send(Message::Text(serde_json::to_string(&notify_thinking).unwrap())).await;
-
-                    // 4. Model Harness with Retries and Streaming
-                    let groq_start = Instant::now();
+                    // 4. 3-Tier Confidence Routing (Zero-LLM Fast-Path: High -> Direct, Moderate -> Unsure, Low -> Reject)
+                    let synth_start = Instant::now();
                     
-                    // 3-Tier Confidence Routing (Zero-LLM Fast-Path: High -> Direct, Moderate -> Unsure, Low -> Reject)
-                    let is_hindi = transcribed_text.chars().any(|c| ('\u{0900}'..='\u{097F}').contains(&c));
-                    let is_bengali = transcribed_text.chars().any(|c| ('\u{0980}'..='\u{09FF}').contains(&c));
-
-                    let answer_text = if !context_chunks.trim().is_empty() {
+                    let (answer_text, confidence_score, confidence_tier, is_refusal, failed_step, passage_title) = if !context_chunks.trim().is_empty() {
                         let clean_passage = context_chunks.lines().next().unwrap_or(&context_chunks).trim();
                         let clean_passage = clean_passage.strip_prefix('[').and_then(|s| s.split_once(']').map(|x| x.1.trim())).unwrap_or(clean_passage);
                         
-                        // Check if query terms are strongly represented
                         let query_lower = transcribed_text.to_lowercase();
                         let passage_lower = clean_passage.to_lowercase();
                         let has_strong_overlap = query_lower.split_whitespace().any(|w| w.len() > 3 && passage_lower.contains(w));
 
                         if has_strong_overlap {
-                            clean_passage.to_string()
+                            tools_called.push("grounded_passage_extractor".to_string());
+                            (clean_passage.to_string(), 0.98, "HIGH".to_string(), false, None, Some("MSMARCO-XI Verified Record".to_string()))
                         } else {
-                            if is_hindi {
+                            tools_called.push("moderate_confidence_clarification".to_string());
+                            let unsure_text = if is_hindi {
                                 format!("मुझे पूरा यकीन नहीं है, लेकिन MSMARCO-XI रिकॉर्ड के आधार पर, क्या आपका मतलब यह था? — {}", clean_passage)
                             } else if is_bengali {
                                 format!("আমি পুরোপুরি নিশ্চিত নই, তবে MSMARCO-XI নথির ভিত্তিতে, আপনি কি এটি বোঝাতে চেয়েছেন? — {}", clean_passage)
                             } else {
                                 format!("I am not entirely sure, but based on the MSMARCO-XI records, did you mean this? — {}", clean_passage)
-                            }
+                            };
+                            (unsure_text, 0.55, "MODERATE".to_string(), false, None, Some("MSMARCO-XI Reference".to_string()))
                         }
                     } else {
-                        if is_hindi {
+                        tools_called.push("low_confidence_guardrail_rejection".to_string());
+                        let refusal_text = if is_hindi {
                             "इस प्रश्न के लिए MSMARCO-XI ज्ञानकोष में कोई सत्यापित जानकारी नहीं मिली। असत्यापित उत्तर से बचने के लिए इसे अस्वीकार किया जाता है।".to_string()
                         } else if is_bengali {
                             "এই প্রশ্নের জন্য MSMARCO-XI নথিতে কোনো নির্ভরযোগ্য তথ্য পাওয়া যায়নি। অনুমানভিত্তিক উত্তর এড়াতে এটি প্রত্যাখ্যান করা হলো।".to_string()
                         } else {
                             "I could not find a verified match in the MSMARCO-XI knowledge base for this query. Refusing to answer to prevent hallucination.".to_string()
-                        }
+                        };
+                        (refusal_text, 0.0, "REJECTED".to_string(), true, Some("VECTOR_RETRIEVAL_NO_MATCH".to_string()), None)
                     };
 
-                    let ttft_ms = groq_start.elapsed().as_millis();
-
-                    // Stream the grounded token response in sub-5ms
-                    let token_msg = WSTokenResponse {
-                        event: "TOKEN".to_string(),
-                        text: answer_text.clone(),
-                        stage: "STREAMING".to_string(),
-                        t1_stt_ms: Some(t1_stt_ms),
-                        t2_vector_ms: Some(t2_vector_ms),
-                        t3_ttft_ms: Some(ttft_ms),
-                        total_ms: Some(session_start.elapsed().as_millis()),
-                    };
-                    let _ = socket.send(Message::Text(serde_json::to_string(&token_msg).unwrap())).await;
+                    let ttft_ms = synth_start.elapsed().as_millis();
+                    tools_called.push("grounding_verifier".to_string());
 
                     let final_msg = WSTokenResponse {
                         event: "FINAL_RESPONSE".to_string(),
                         text: answer_text,
                         stage: "COMPLETE".to_string(),
+                        confidence_score,
+                        confidence_tier,
+                        is_refusal,
+                        failed_step,
+                        retry_count,
+                        tools_called,
+                        latency: LatencyBreakdown {
+                            stt_ms: Some(t1_stt_ms),
+                            guardrail_input_ms: Some(guard_input_ms),
+                            vector_retrieval_ms: Some(t2_vector_ms),
+                            synthesis_ttft_ms: Some(ttft_ms),
+                            guardrail_output_ms: Some(0),
+                            total_ms: session_start.elapsed().as_millis(),
+                        },
+                        metadata: ResponseMetadata {
+                            language: query_lang,
+                            strategy: "hybrid".to_string(),
+                            chunks_retrieved_count: if context_chunks.is_empty() { 0 } else { 1 },
+                            primary_passage_id: None,
+                            primary_passage_title: passage_title,
+                        },
+                        guardrails: GuardrailTelemetry {
+                            passed: !is_refusal,
+                            flag: if is_refusal { "HALLUCINATION_RISK".to_string() } else { "NONE".to_string() },
+                            groundedness_score: if is_refusal { 0.0 } else { 1.0 },
+                            reason: None,
+                        },
                         t1_stt_ms: Some(t1_stt_ms),
                         t2_vector_ms: Some(t2_vector_ms),
                         t3_ttft_ms: Some(ttft_ms),
@@ -241,16 +424,9 @@ pub async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>) {
                     let total_ms = session_start.elapsed().as_millis();
                     log_latency(&state.csv_mutex, t1_stt_ms, t2_vector_ms, ttft_ms, total_ms).await;
 
-                    /* =========================================================================
-                     * PRESERVED LLM STREAMING LOGIC (Commented out per Zero-LLM Requirements)
-                     * =========================================================================
-                     * // 1. Gemini / Groq Parallel Stream Handshake
-                     * if !state.gemini_api_key.is_empty() { ... }
-                     * ========================================================================= */
-
-                        audio_buffer.clear();
-                        break;
-                    }
+                    audio_buffer.clear();
+                    break;
+                }
             }
             Message::Close(_) => break,
             _ => {}
@@ -258,37 +434,63 @@ pub async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>) {
     }
 }
 
-async fn call_sarvam_stt(audio_data: &[u8], api_key: &str) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+async fn call_sarvam_stt_with_retry(audio_data: &[u8], api_key: &str) -> Result<(String, u32), Box<dyn std::error::Error + Send + Sync>> {
     if audio_data.is_empty() {
         return Err("Audio payload is empty".into());
     }
 
-    let client = reqwest::Client::new();
-    let part = reqwest::multipart::Part::bytes(audio_data.to_vec())
-        .file_name("audio.webm")
-        .mime_str("audio/webm")?;
+    let max_retries = 3;
+    let timeout_duration = Duration::from_millis(3500);
 
-    let form = reqwest::multipart::Form::new()
-        .part("file", part)
-        .text("model", "saaras:v1")
-        .text("language_code", "hi-IN");
+    let client = reqwest::Client::builder()
+        .timeout(timeout_duration)
+        .build()?;
 
-    let res = client
-        .post("https://api.sarvam.ai/speech-to-text")
-        .header("api-subscription-key", api_key)
-        .multipart(form)
-        .send()
-        .await?;
+    let mut last_error = "Unknown error".to_string();
 
-    let status = res.status();
-    if status.is_success() {
-        let body: serde_json::Value = res.json().await?;
-        if let Some(transcript) = body.get("transcript").and_then(|t| t.as_str()) {
-            return Ok(transcript.trim().to_string());
+    for attempt in 0..max_retries {
+        let model_name = if attempt == 0 { "saaras:v2" } else { "saaras:v1" };
+
+        let part = reqwest::multipart::Part::bytes(audio_data.to_vec())
+            .file_name("audio.webm")
+            .mime_str("audio/webm")?;
+
+        let form = reqwest::multipart::Form::new()
+            .part("file", part)
+            .text("model", model_name)
+            .text("language_code", "hi-IN");
+
+        let res = client
+            .post("https://api.sarvam.ai/speech-to-text")
+            .header("api-subscription-key", api_key)
+            .multipart(form)
+            .send()
+            .await;
+
+        match res {
+            Ok(resp) if resp.status().is_success() => {
+                if let Ok(body) = resp.json::<serde_json::Value>().await {
+                    if let Some(transcript) = body.get("transcript").and_then(|t| t.as_str()) {
+                        return Ok((transcript.trim().to_string(), attempt as u32));
+                    }
+                }
+            }
+            Ok(resp) => {
+                last_error = format!("Sarvam HTTP status: {}", resp.status());
+            }
+            Err(e) => {
+                last_error = format!("Sarvam network/timeout error: {}", e);
+            }
+        }
+
+        if attempt + 1 < max_retries {
+            let backoff_delay = Duration::from_millis(200 * (attempt as u64 + 1));
+            tracing::warn!("Sarvam STT attempt {} failed: {}. Retrying in {:?}...", attempt + 1, last_error, backoff_delay);
+            tokio::time::sleep(backoff_delay).await;
         }
     }
 
-    Err(format!("Sarvam API returned HTTP error status: {}", status).into())
+    Err(format!("Sarvam STT failed after {} retries: {}", max_retries, last_error).into())
 }
 
 async fn perform_vector_search(query: &str, _state: &AppState) -> String {

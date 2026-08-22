@@ -51,23 +51,22 @@ export default function RAGDashboard() {
     <div className="min-h-screen flex flex-col text-paper-ink" suppressHydrationWarning>
       {/* Console header — engraved on the paper faceplate */}
       <header className="relative">
-        <div className="max-w-[1320px] mx-auto px-6 sm:px-10 lg:px-14 pt-10 pb-6">
+        <div className="max-w-[1320px] mx-auto px-6 sm:px-10 lg:px-14 pt-6 pb-4">
           <div className="flex items-center justify-between gap-6 flex-wrap">
-            <div className="flex items-center gap-5">
+            <div className="flex items-center gap-4">
               <ConsoleMark />
               <div>
                 <div className="flex items-center gap-3 flex-wrap">
-                  <span className="buoy-stamp">Buoy · Buoy-04</span>
                   <span className="buoy-stamp text-coral-600">#RAGInGoa</span>
                   <span className="buoy-stamp">HH Goa · Task 02 · 2026</span>
                 </div>
-                <h1 className="buoy-display buoy-display--ink text-[44px] sm:text-[56px] mt-2 leading-[0.95]">
-                  Sundowner Telemetry Buoy
+                <h1 className="buoy-display buoy-display--ink text-[30px] sm:text-[36px] mt-1.5 leading-none">
+                  Sundowner Buoy-04
                 </h1>
-                <p className="font-body text-[14.5px] text-paper-ink/70 max-w-[64ch] mt-2">
+                <p className="font-body text-[13px] text-paper-ink/70 max-w-[64ch] mt-1.5">
                   A Rust Axum voice RAG console anchored off the Konkan coast.
                   Hindi · English · Bengali in, MSMARCO-XI retrieval, sub-200ms
-                  verified. Press the hydrophone and listen to the pipeline.
+                  verified.
                 </p>
               </div>
             </div>
@@ -160,8 +159,8 @@ const CONSOLE_TICKS = [
 function ConsoleMark() {
   return (
     <svg
-      width="64"
-      height="64"
+      width="48"
+      height="48"
       viewBox="0 0 64 64"
       role="img"
       aria-label="Buoy console mark"

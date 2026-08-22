@@ -8,7 +8,7 @@ web
 
 ## Stack
 
-Next.js 14 (App Router, React client components), TypeScript, Tailwind CSS, Recharts, lucide-react icons. Python ingestion + Rust Axum WebSocket backend. pnpm package manager. No product-truth changes from existing stack.
+Next.js 16 (App Router, React client components), TypeScript, Tailwind CSS, Recharts, lucide-react icons. Python ingestion + Rust Axum WebSocket backend. pnpm package manager. No product-truth changes from existing stack.
 
 ## Users
 

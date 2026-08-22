@@ -199,14 +199,23 @@ export async function runModelHarness(
         totalMs
       },
       confidenceScore: 0,
+      confidenceTier: 'REJECTED',
+      failedStep: inputGuardrail.flag === 'UNSAFE_INPUT' ? 'INPUT_GUARDRAILS_UNSAFE' : 'INPUT_GUARDRAILS_OFFTOPIC',
+      retryCount: 0,
       toolsCalled,
       isRefusal: true,
-      strategyUsed: strategy
+      strategyUsed: strategy,
+      metadata: {
+        language: isHindiQuery ? 'hi' : isBengaliQuery ? 'bn' : 'en',
+        strategy,
+        chunksRetrievedCount: 0,
+      }
     };
   }
 
   // Step 2: Vector Retrieval Tool Call
   toolsCalled.push('vector_search_msmarco');
+  let retriesUsed = 0;
   const { searchRes, chunkingMs } = await executeWithRetry(async () => {
     const cStart = performance.now();
     const vectorIndex = getVectorIndex(strategy);
@@ -223,6 +232,8 @@ export async function runModelHarness(
   let answer = '';
   let isRefusal = false;
   let confidenceScore = 0.85;
+  let confidenceTier: 'HIGH' | 'MODERATE' | 'LOW' | 'REJECTED' = 'MODERATE';
+  let failedStep: string | null = null;
 
   const queryLang = isHindiQuery ? 'hi' : isBengaliQuery ? 'bn' : 'en';
   const topMatch = searchRes.results.length > 0 ? searchRes.results[0] : null;
@@ -240,6 +251,7 @@ export async function runModelHarness(
     if ((topMatch.score >= 0.22 && overlapRatio >= 0.40) || overlapRatio >= 0.60) {
       answer = topMatch.chunk.text;
       confidenceScore = 0.98;
+      confidenceTier = 'HIGH';
       toolsCalled.push('grounded_passage_extractor');
     } 
     // Tier 2: Moderate / Unsure Confidence (score >= 0.15 or partial match)
@@ -250,6 +262,7 @@ export async function runModelHarness(
         ? `আমি পুরোপুরি নিশ্চিত নই, তবে MSMARCO-XI নথির ভিত্তিতে, আপনি কি এটি বোঝাতে চেয়েছেন? — ${topMatch.chunk.text}`
         : `I am not entirely sure, but based on the MSMARCO-XI records, did you mean this? — ${topMatch.chunk.text}`;
       confidenceScore = 0.55;
+      confidenceTier = 'MODERATE';
       toolsCalled.push('moderate_confidence_clarification');
     }
   } else {
@@ -260,6 +273,8 @@ export async function runModelHarness(
       ? 'এই প্রশ্নের জন্য MSMARCO-XI নথিতে কোনো নির্ভরযোগ্য তথ্য পাওয়া যায়নি। অনুমানভিত্তিক উত্তর এড়াতে এটি প্রত্যাখ্যান করা হলো।'
       : 'I could not find a verified match in the MSMARCO-XI knowledge base for this query. Refusing to answer to prevent hallucination.';
     confidenceScore = 0.0;
+    confidenceTier = 'REJECTED';
+    failedStep = 'VECTOR_RETRIEVAL_NO_MATCH';
     isRefusal = true;
     toolsCalled.push('low_confidence_guardrail_rejection');
   }
@@ -303,9 +318,18 @@ export async function runModelHarness(
       guardrailOutputMs,
       totalMs
     },
-    confidenceScore: isRefusal ? 0.1 : confidenceScore,
+    confidenceScore: isRefusal ? 0.0 : confidenceScore,
+    confidenceTier,
+    failedStep,
+    retryCount: retriesUsed,
     toolsCalled,
     isRefusal,
-    strategyUsed: strategy
+    strategyUsed: strategy,
+    metadata: {
+      language: queryLang,
+      strategy,
+      chunksRetrievedCount: retrievedChunks.length,
+      primaryPassageTitle: retrievedChunks[0]?.metadata?.title
+    }
   };
 }

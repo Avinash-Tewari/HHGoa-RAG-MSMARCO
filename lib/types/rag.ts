@@ -65,6 +65,14 @@ export interface LatencyBreakdown {
   totalMs: number;
 }
 
+export interface ResponseMetadata {
+  language: string;
+  strategy: string;
+  chunksRetrievedCount: number;
+  primaryPassageId?: string;
+  primaryPassageTitle?: string;
+}
+
 export interface HarnessResult {
   query: string;
   transcribedText: string;
@@ -73,9 +81,13 @@ export interface HarnessResult {
   guardrails: GuardrailResult;
   latency: LatencyBreakdown;
   confidenceScore: number;
+  confidenceTier?: 'HIGH' | 'MODERATE' | 'LOW' | 'REJECTED';
+  failedStep?: string | null;
+  retryCount?: number;
   toolsCalled: string[];
   isRefusal: boolean;
   strategyUsed: ChunkingStrategy;
+  metadata?: ResponseMetadata;
 }
 
 export interface HarnessConfig {

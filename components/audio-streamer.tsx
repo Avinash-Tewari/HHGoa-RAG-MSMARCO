@@ -11,7 +11,7 @@ import {
   AlertCircle,
   Layers,
   Globe,
-  Activity,
+  ChevronDown,
   Waves,
   Shuffle,
 } from 'lucide-react';
@@ -64,10 +64,18 @@ export const AudioStreamerComponent: React.FC = () => {
   const [metrics, setMetrics] = useState<{ t1?: number; t2?: number; t3?: number; total?: number }>({});
   const [harnessDetails, setHarnessDetails] = useState<HarnessResult | null>(null);
   const [wsConnected, setWsConnected] = useState(false);
-  const [sttLanguage, setSttLanguage] = useState<'en-US' | 'hi-IN' | 'bn-IN'>('hi-IN');
+  const [sttLanguage, setSttLanguage] = useState<'en-US' | 'hi-IN' | 'bn-IN'>('en-US');
+
+  const handleSttLanguageChange = (lang: 'en-US' | 'hi-IN' | 'bn-IN') => {
+    setSttLanguage(lang);
+    try {
+      window.localStorage.setItem('sttLanguage', lang);
+    } catch {}
+  };
 
   const [micPermission, setMicPermission] = useState<'prompt' | 'granted' | 'denied'>('prompt');
-  const [audioLevels, setAudioLevels] = useState<number[]>(new Array(16).fill(15));
+  const [audioLevels, setAudioLevels] = useState<number[]>(new Array(24).fill(15));
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [totalBytesSent, setTotalBytesSent] = useState(0);
   const [packetCount, setPacketCount] = useState(0);
   const [audioPlaybackUrl, setAudioPlaybackUrl] = useState<string | null>(null);
@@ -82,6 +90,22 @@ export const AudioStreamerComponent: React.FC = () => {
   const analyserRef = useRef<AnalyserNode | null>(null);
   const animFrameRef = useRef<number | null>(null);
   const recordedChunksRef = useRef<Blob[]>([]);
+
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem('sttLanguage');
+      if (saved === 'en-US' || saved === 'hi-IN' || saved === 'bn-IN') {
+        setSttLanguage(saved);
+      }
+    } catch {}
+  }, []);
+
+  useEffect(() => {
+    if (!isRecording) return;
+    setElapsedSeconds(0);
+    const id = setInterval(() => setElapsedSeconds((t) => t + 1), 1000);
+    return () => clearInterval(id);
+  }, [isRecording]);
 
   useEffect(() => {
     if (navigator.permissions && navigator.permissions.query) {
@@ -173,8 +197,8 @@ export const AudioStreamerComponent: React.FC = () => {
         if (!analyserRef.current) return;
         analyserRef.current.getByteFrequencyData(dataArray);
         const newLevels: number[] = [];
-        const step = Math.floor(dataArray.length / 16) || 1;
-        for (let i = 0; i < 16; i++) {
+        const step = Math.floor(dataArray.length / 24) || 1;
+        for (let i = 0; i < 24; i++) {
           const val = dataArray[i * step] || 0;
           newLevels.push(Math.max(15, Math.min(100, Math.round((val / 255) * 100))));
         }
@@ -259,20 +283,39 @@ export const AudioStreamerComponent: React.FC = () => {
     setStatusError(null);
     recordedChunksRef.current = [];
     recordingStartTimeRef.current = performance.now();
+
+    // Parallel Speech Recognition for browsers that support it
     recognitionRef.current = initSpeechRecognition();
     if (recognitionRef.current) {
       try {
         recognitionRef.current.start();
       } catch (e) {}
     }
+
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: { sampleRate: 16000, channelCount: 1 } });
       setMicPermission('granted');
       visualizeAudio(stream);
-      const mediaRecorder = new MediaRecorder(stream, { mimeType: 'audio/webm' });
+
+      // Cross-browser audio MIME type negotiation
+      let mimeType = '';
+      if (typeof MediaRecorder !== 'undefined') {
+        if (MediaRecorder.isTypeSupported('audio/webm;codecs=opus')) {
+          mimeType = 'audio/webm;codecs=opus';
+        } else if (MediaRecorder.isTypeSupported('audio/webm')) {
+          mimeType = 'audio/webm';
+        } else if (MediaRecorder.isTypeSupported('audio/mp4')) {
+          mimeType = 'audio/mp4';
+        } else if (MediaRecorder.isTypeSupported('audio/ogg;codecs=opus')) {
+          mimeType = 'audio/ogg;codecs=opus';
+        }
+      }
+
+      const mediaRecorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
       mediaRecorderRef.current = mediaRecorder;
+
       mediaRecorder.ondataavailable = (event) => {
-        if (event.data.size > 0) {
+        if (event.data && event.data.size > 0) {
           recordedChunksRef.current.push(event.data);
           setTotalBytesSent((prev) => prev + event.data.size);
           setPacketCount((prev) => prev + 1);
@@ -281,17 +324,69 @@ export const AudioStreamerComponent: React.FC = () => {
           }
         }
       };
+
+      mediaRecorder.onstop = async () => {
+        stream.getTracks().forEach((track) => track.stop());
+        const recordDuration = Math.round(performance.now() - recordingStartTimeRef.current);
+
+        if (recordedChunksRef.current.length > 0) {
+          const finalBlob = new Blob(recordedChunksRef.current, { type: mimeType || 'audio/webm' });
+          const url = URL.createObjectURL(finalBlob);
+          setAudioPlaybackUrl(url);
+
+          // 1. If WebSocket is connected, signal server to process
+          if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+            wsRef.current.send(JSON.stringify({ event: 'PROCESS_AUDIO' }));
+            return;
+          }
+
+          // 2. Server-side Sarvam AI STT Fallback via REST
+          setStage('SEARCHING');
+          try {
+            const formData = new FormData();
+            formData.append('file', finalBlob, 'audio.webm');
+            formData.append('language_code', sttLanguage);
+
+            const sttRes = await fetch('/api/stt/sarvam', {
+              method: 'POST',
+              body: formData,
+            });
+
+            if (sttRes.ok) {
+              const sttData = await sttRes.json();
+              if (sttData.transcript && sttData.transcript.trim()) {
+                setTranscribedText(sttData.transcript);
+                processRealRAGPipeline(sttData.transcript, sttData.durationMs || recordDuration);
+                return;
+              }
+            }
+          } catch (err) {
+            console.warn('Sarvam REST STT fallback error:', err);
+          }
+        }
+
+        // 3. Web Speech transcript check
+        setTimeout(() => {
+          const activeText = transcribedText || '';
+          if (activeText.trim()) {
+            processRealRAGPipeline(activeText, Math.min(60, Math.max(25, recordDuration / 10)));
+          } else {
+            setStatusError('No audible speech detected. Please speak closer to your microphone or click any preset query below.');
+            setStage('IDLE');
+          }
+        }, 350);
+      };
+
       mediaRecorder.start(100);
       setIsRecording(true);
       setStage('LISTENING');
     } catch (err) {
       setMicPermission('denied');
-      setStatusError('Microphone access denied. Please grant microphone permissions in browser settings.');
+      setStatusError('Microphone access denied. Please grant microphone permissions in your browser settings.');
     }
   };
 
   const stopStreamingAudio = () => {
-    const recordDuration = Math.round(performance.now() - recordingStartTimeRef.current);
     if (mediaRecorderRef.current && isRecording) {
       mediaRecorderRef.current.stop();
       setIsRecording(false);
@@ -303,18 +398,6 @@ export const AudioStreamerComponent: React.FC = () => {
     }
     if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
     if (audioContextRef.current) audioContextRef.current.close().catch(() => {});
-    if (recordedChunksRef.current.length > 0) {
-      const blob = new Blob(recordedChunksRef.current, { type: 'audio/webm' });
-      const url = URL.createObjectURL(blob);
-      setAudioPlaybackUrl(url);
-    }
-    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify({ event: 'PROCESS_AUDIO' }));
-    } else {
-      setTimeout(() => {
-        processRealRAGPipeline(transcribedText, Math.min(60, Math.max(25, recordDuration / 10)));
-      }, 300);
-    }
   };
 
   const executeRAGQuery = (queryText: string) => {
@@ -351,54 +434,64 @@ export const AudioStreamerComponent: React.FC = () => {
     <div className="space-y-8">
       {/* === Hydrophone bay — the lead instrument === */}
       <section className="buoy-bezel p-8 sm:p-10 relative">
-        <CornerScrews />
-        <div className="flex flex-wrap items-end justify-between gap-6">
+        {/* <CornerScrews /> */}
+        <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-5">
           <div className="max-w-[44ch]">
             <div className="buoy-stamp">Hydrophone · Channel 04</div>
-            <h2 className="buoy-display buoy-display--ink text-[34px] sm:text-[40px] mt-2">
+            <div>
+              <h2 className="buoy-display buoy-display--ink text-[26px] sm:text-[30px] mt-1.5">
               Press the brass hydrophone
-            </h2>
-            <p className="font-body text-[14px] text-paper-ink/70 mt-3">
+              </h2>
+             <p className="font-body text-[13px] text-paper-ink/70 mt-2">
               A live microphone stream is sampled at 16 kHz, transcribed by
-              Sarvam AI or the Web Speech API, then handed to the Rust Axum
+              Sarvam AI, then handed to the Rust Axum
               harness over WebSocket. Retrieval, grounding, and refusal run
               before the answer streams back.
             </p>
+            </div>    
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            {/* Language */}
-            <label className="flex items-center gap-2 px-3 py-2 rounded-lg border border-paper-ink/15 bg-paper-50/60 text-[12px] font-mono uppercase tracking-[0.14em]">
+          {/* Dropdowns only — status pills live on the hydrophone bay */}
+          <div className="ml-auto flex flex-wrap items-center justify-end gap-2 rounded-[14px] border border-paper-ink/15 bg-paper-50/70 p-2">
+            {/* Language dropdown */}
+            <label className="flex items-center gap-2 pl-3 pr-2 py-1.5 rounded-lg bg-white/60 hover:bg-white text-[11px] font-mono uppercase tracking-[0.12em] transition-colors cursor-pointer border border-transparent hover:border-paper-ink/20">
               <Globe className="w-3.5 h-3.5 text-tide-700" />
               <span className="text-paper-ink/55">STT</span>
               <select
                 value={sttLanguage}
-                onChange={(e) => setSttLanguage(e.target.value as any)}
-                className="bg-transparent text-paper-ink font-semibold focus:outline-none"
+                onChange={(e) => handleSttLanguageChange(e.target.value as any)}
+                className="appearance-none bg-transparent text-paper-ink font-semibold focus:outline-none cursor-pointer"
               >
                 <option value="hi-IN">हिन्दी · Hindi</option>
                 <option value="en-US">English · en-US</option>
                 <option value="bn-IN">বাংলা · Bengali</option>
               </select>
+              <ChevronDown className="w-3 h-3 text-paper-ink/40 pointer-events-none -ml-1" />
             </label>
 
-            {/* Strategy */}
-            <label className="flex items-center gap-2 px-3 py-2 rounded-lg border border-paper-ink/15 bg-paper-50/60 text-[12px] font-mono uppercase tracking-[0.14em]">
+            {/* Strategy dropdown */}
+            <label className="flex items-center gap-2 pl-3 pr-2 py-1.5 rounded-lg bg-white/60 hover:bg-white text-[11px] font-mono uppercase tracking-[0.12em] transition-colors cursor-pointer border border-transparent hover:border-paper-ink/20">
               <Layers className="w-3.5 h-3.5 text-coral-600" />
               <span className="text-paper-ink/55">Sensor</span>
               <select
                 value={activeStrategy}
                 onChange={(e) => setActiveStrategy(e.target.value as ChunkingStrategy)}
-                className="bg-transparent text-paper-ink font-semibold focus:outline-none"
+                className="appearance-none bg-transparent text-paper-ink font-semibold focus:outline-none cursor-pointer"
               >
                 <option value="fixed">fixed · sliding</option>
                 <option value="semantic">semantic · boundary</option>
                 <option value="metadata">metadata · header</option>
                 <option value="parent_child">parent-child · hier</option>
               </select>
+              <ChevronDown className="w-3 h-3 text-paper-ink/40 pointer-events-none -ml-1" />
             </label>
+          </div>
+        </div>
 
-            {/* Mic permission */}
+        {/* Hydrophone console — the visual centrepiece */}
+        <div className="mt-7 buoy-sea rounded-[18px] p-6 relative overflow-hidden">
+          {/* Status pills — pinned to the bay's top-right corner */}
+          <div className="absolute top-4 right-4 z-10 flex flex-wrap items-center justify-end gap-2">
             <div
               className={`buoy-pill ${
                 micPermission === 'granted'
@@ -425,28 +518,25 @@ export const AudioStreamerComponent: React.FC = () => {
               {wsConnected ? 'Rust WS online' : 'Reconnect WS'}
             </button>
           </div>
-        </div>
 
-        {/* Hydrophone console — the visual centrepiece */}
-        <div className="mt-10 buoy-sea rounded-[18px] p-8 relative overflow-hidden">
           <CornerScrews tone="sea" />
           <div className="flex flex-col items-center">
-            {/* Hydrophone waveform — bars tied to live audioLevels */}
-            <div className="flex items-end justify-center gap-[5px] h-20 w-full max-w-[520px] px-2 mb-7">
+            {/* Hydrophone waveform — 24 hairline bars tied to live audioLevels */}
+            <div className="flex items-end justify-center gap-[3px] h-12 w-full max-w-[300px] px-2 mb-4">
               {audioLevels.map((level, idx) => {
                 const live = isRecording;
                 return (
                   <span
                     key={idx}
-                    className="w-[7px] rounded-full transition-[height] duration-75 ease-out"
+                    className="w-[3px] rounded-full transition-[height] duration-150 ease-out"
                     style={{
-                      height: `${live ? level : 18}%`,
+                      height: `${live ? level : 15}%`,
                       background: live
                         ? idx % 2 === 0
-                          ? 'linear-gradient(180deg, #66c5d2 0%, #1d6e8a 100%)'
-                          : 'linear-gradient(180deg, #f9c0a8 0%, #d65a2c 100%)'
+                          ? 'linear-gradient(180deg, rgb(240, 236, 37) 0%, rgb(245, 241, 0) 100%)'
+                          : 'linear-gradient(180deg, #175413 0%, #1a580c 100%)'
                         : '#1f2614',
-                      boxShadow: live ? '0 0 0 1px rgba(102,197,210,0.35)' : 'none',
+                      opacity: live ? 1 : 0.4,
                     }}
                   />
                 );
@@ -460,35 +550,44 @@ export const AudioStreamerComponent: React.FC = () => {
               className="buoy-mic"
               aria-label={isRecording ? 'Stop listening' : 'Press to speak'}
             >
-              <span className="buoy-mic__core flex flex-col items-center gap-1">
-                {isRecording ? <MicOff className="w-7 h-7" /> : <Mic className="w-7 h-7" />}
+              <span className="buoy-mic__core flex flex-row items-center justify-center gap-2">
+                {isRecording ? <MicOff className="w-6 h-6" /> : <Mic className="w-6 h-6" />}
                 <span className="text-[9.5px] tracking-[0.18em] uppercase font-mono">
-                  {isRecording ? 'Release' : sttLanguage === 'hi-IN' ? 'बोलें' : sttLanguage === 'bn-IN' ? 'বলুন' : 'Speak'}
+                  {isRecording ? sttLanguage === 'hi-IN' ? 'रुकें' : sttLanguage === 'bn-IN' ? 'থামো' : 'Stop' : sttLanguage === 'hi-IN' ? 'बोलें' : sttLanguage === 'bn-IN' ? 'বলুন' : 'Speak'}
                 </span>
               </span>
             </button>
 
-            <div className="mt-7 flex flex-wrap items-center justify-center gap-3 text-[11px] buoy-log buoy-log--sea">
+            <div className="mt-4 flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-[11px] font-mono buoy-log buoy-log--sea">
               <span className="flex items-center gap-1.5">
-                <Activity className="w-3 h-3" />
+                <span
+                  className={`inline-block w-1.5 h-1.5 rounded-full ${
+                    isRecording ? 'bg-plankton-300 buoy-indicator' : 'bg-paper-100/30'
+                  }`}
+                />
+                {isRecording ? 'Listening…' : 'Ready'}
+                {isRecording && (
+                  <span className="buoy-num text-paper-100">
+                    · {String(Math.floor(elapsedSeconds / 60)).padStart(2, '0')}:
+                    {String(elapsedSeconds % 60).padStart(2, '0')}
+                  </span>
+                )}
+              </span>
+              <span>
                 Stage · <span className="text-tide-300">{STAGE_LABEL[stage] ?? stage}</span>
               </span>
-              <span>·</span>
               <span>
                 Packets <span className="text-paper-100 buoy-num">{packetCount}</span> ·{' '}
                 <span className="buoy-num">{Math.round(totalBytesSent / 1024)} KB</span>
               </span>
               {audioPlaybackUrl && (
-                <>
-                  <span>·</span>
-                  <a
-                    href={audioPlaybackUrl}
-                    download="hydrophone-capture.webm"
-                    className="underline decoration-brass-300/60 underline-offset-2 hover:text-paper-100"
-                  >
-                    Capture saved
-                  </a>
-                </>
+                <a
+                  href={audioPlaybackUrl}
+                  download="hydrophone-capture.webm"
+                  className="underline decoration-brass-300/60 underline-offset-2 hover:text-paper-100"
+                >
+                  Capture saved
+                </a>
               )}
             </div>
           </div>

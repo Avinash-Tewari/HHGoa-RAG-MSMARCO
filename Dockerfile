@@ -64,8 +64,7 @@ COPY --from=node-builder /app/next.config.js /app/tsconfig.json /app/tailwind.co
 
 # Copy pre-computed vector data and local storage
 COPY qdrant_local_store.json ./qdrant_local_store.json
-COPY qdrant_multilingual_db* ./qdrant_multilingual_db/
-COPY qdrant_storage* ./qdrant_storage/
+COPY qdrant_storage ./qdrant_storage/
 
 # Copy entrypoint script
 COPY docker-entrypoint.sh ./docker-entrypoint.sh

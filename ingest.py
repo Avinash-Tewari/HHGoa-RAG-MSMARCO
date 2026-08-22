@@ -22,16 +22,15 @@ import urllib.error
 # --- Constants ---
 QDRANT_REST_URL = os.environ.get("QDRANT_REST_URL", "http://localhost:6333")
 COLLECTION_NAME = "msmarco_xi_multilingual"
-STORAGE_PATHS = ["./qdrant_multilingual_db", "./qdrant_storage"]
+STORAGE_PATH = "./qdrant_storage"
 JSON_INDEX_FILE = "qdrant_local_store.json"
 EMBEDDING_DIM = 384
 
 
 def find_active_storage_path() -> str | None:
     """Locate the existing on-disk Qdrant storage directory."""
-    for p in STORAGE_PATHS:
-        if os.path.isdir(p) and len(os.listdir(p)) > 0:
-            return p
+    if os.path.isdir(STORAGE_PATH) and len(os.listdir(STORAGE_PATH)) > 0:
+        return STORAGE_PATH
     return None
 
 
@@ -165,12 +164,17 @@ def main():
         cursor.execute("SELECT COUNT(*) FROM points")
         total_vectors = cursor.fetchone()[0]
         conn.close()
-        print(f"[OK] Verified {total_vectors:,} real dense vectors in collection '{COLLECTION_NAME}'")
+    # Parse optional --limit flag
+    limit = 5000
+    for i, arg in enumerate(sys.argv):
+        if arg == "--limit" and i + 1 < len(sys.argv):
+            val = sys.argv[i + 1]
+            limit = -1 if val.lower() == "all" else int(val)
 
     # Export JSON if missing or requested
     if "--export-json" in sys.argv or not os.path.exists(JSON_INDEX_FILE):
-        print(f"[*] Extracting real passage records into '{JSON_INDEX_FILE}'...")
-        export_sqlite_to_json(active_storage, limit=5000)
+        print(f"[*] Extracting real passage records into '{JSON_INDEX_FILE}' (limit={limit if limit > 0 else 'ALL'})...")
+        export_sqlite_to_json(active_storage, limit=limit if limit > 0 else 1000000)
 
     print("=" * 85)
     print("VERIFICATION COMPLETE: 100% real MSMARCO-XI vectors and passages loaded.")

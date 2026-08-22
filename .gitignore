@@ -71,6 +71,8 @@ latency_logs.csv
 *.sqlite3
 *.sqlite
 *.db
+qdrant_storage
+
 
 # IDE & Operating System
 .DS_Store

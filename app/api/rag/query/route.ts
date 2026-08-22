@@ -103,6 +103,9 @@ export async function POST(req: NextRequest) {
     const isBengali = /[\u0980-\u09FF]/.test(query);
     const queryLang = isHindi ? 'hi' : isBengali ? 'bn' : 'en';
 
+    let confidenceTier: 'HIGH' | 'MODERATE' | 'LOW' | 'REJECTED' = 'MODERATE';
+    let failedStep: string | null = null;
+
     const topMatch = retrievedChunks.length > 0 ? { chunk: retrievedChunks[0], score: localSearch.results[0]?.score || 0.25 } : null;
 
     if (topMatch && topMatch.score >= 0.15) {
@@ -118,6 +121,7 @@ export async function POST(req: NextRequest) {
       if ((topMatch.score >= 0.22 && overlapRatio >= 0.40) || overlapRatio >= 0.60) {
         answer = topMatch.chunk.text;
         confidenceScore = 0.98;
+        confidenceTier = 'HIGH';
         toolsCalled.push('grounded_passage_extractor');
       } 
       // Tier 2: Moderate / Unsure Confidence (score >= 0.15 or partial match)
@@ -128,6 +132,7 @@ export async function POST(req: NextRequest) {
           ? `আমি পুরোপুরি নিশ্চিত নই, তবে MSMARCO-XI নথির ভিত্তিতে, আপনি কি এটি বোঝাতে চেয়েছেন? — ${topMatch.chunk.text}`
           : `I am not entirely sure, but based on the MSMARCO-XI records, did you mean this? — ${topMatch.chunk.text}`;
         confidenceScore = 0.55;
+        confidenceTier = 'MODERATE';
         toolsCalled.push('moderate_confidence_clarification');
       }
     } else {
@@ -135,9 +140,11 @@ export async function POST(req: NextRequest) {
       answer = isHindi
         ? 'इस प्रश्न के लिए MSMARCO-XI ज्ञानकोष में कोई सत्यापित जानकारी नहीं मिली। असत्यापित उत्तर से बचने के लिए इसे अस्वीकार किया जाता है।'
         : isBengali
-        ? 'এই প্রশ্নের জন্য MSMARCO-XI নথিতে কোনো নির্ভরযোগ্য তথ্য পাওয়া যায়নি। অনুমানভিত্তিক উত্তর এড়াতে এটি প্রত্যাখ্যান করা হলো।'
+        ? 'এই প্রশ্নের জন্য MSMARCO-XI নথিতে কোনো নির্ভরযোগ্য তথ্য পাওয়া যায়নি। অনুমানভিত্তিক उत्तर এড়াতে এটি প্রত্যাখ্যান করা হলো।'
         : 'I could not find a verified match in the MSMARCO-XI knowledge base for this query. Refusing to answer to prevent hallucination.';
       confidenceScore = 0.0;
+      confidenceTier = 'REJECTED';
+      failedStep = 'VECTOR_RETRIEVAL_NO_MATCH';
       isRefusal = true;
       toolsCalled.push('low_confidence_guardrail_rejection');
     }
@@ -189,10 +196,19 @@ export async function POST(req: NextRequest) {
         guardrailOutputMs,
         totalMs,
       },
-      confidenceScore: isRefusal ? 0.1 : confidenceScore,
+      confidenceScore: isRefusal ? 0.0 : confidenceScore,
+      confidenceTier,
+      failedStep,
+      retryCount: 0,
       toolsCalled,
       isRefusal,
       strategyUsed: strategy,
+      metadata: {
+        language: queryLang,
+        strategy,
+        chunksRetrievedCount: retrievedChunks.length,
+        primaryPassageTitle: retrievedChunks[0]?.metadata?.title,
+      },
     };
 
     return NextResponse.json({ data: result });
